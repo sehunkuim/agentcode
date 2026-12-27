@@ -18,7 +18,7 @@ const source=fs.readFileSync(new URL('./chat.mjs',import.meta.url),'utf8')
  .replace(/const port=.*;/,'const port=0;')
  .replace("req.headers.host==='127.0.0.1:'+port","req.headers.host==='127.0.0.1:'+hub.address().port");
 assert(!source.includes("spawn('ssh'"));
-const {hub,jobs}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {hub,jobs};').toString('base64'));
+const {hub,jobs,compactChats,cold,sessions}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {hub,jobs,compactChats,cold,sessions};').toString('base64'));
 if(!hub.address())await once(hub,'listening');
 const sockets=[];
 async function client(){
@@ -160,6 +160,40 @@ try{
  assert.equal(jobs.length,total+1);
  console.log('PASS one writer per native thread, manual resume reuses session');
  console.log('PASS FIFO, duplicate, cross-socket, scope, images, edits, pause/resume, steer ack/reject/unknown, interrupt, 16-item limit');
+ const first=[];
+ const payload='테스트 abc '.repeat(2000);
+ for(let i=0;i<60;i++){
+  a.send({op:'send',text:'chat '+i,images:['/tmp/studio-fixture.png']});
+  const created=await a.read(m=>m.selected||m.error);
+  assert(!created.error,created.error);
+  first.push(created.selected);
+  current().output({message:payload+i});current().emit('close',0);
+ }
+ const imported=randomUUID();
+ const preImport=jobs.length;
+ a.send({op:'read',ref:imported,historyRequest:1});
+ while(jobs.length===preImport)await wait(5);
+ current().output({transcript:[{id:randomUUID(),prompt:'imported',answer:'history'}]});
+ current().emit('close',0);
+ assert((await a.read(m=>m.selected||m.warning)).selected);
+ for(let i=0;i<8;i++)await compactChats();
+ const packed=first.map(key=>sessions.get(key)).filter(s=>cold.has(s));
+ assert(packed.length>=40);
+ assert(!cold.has(sessions.get(native)));
+ const bytes=packed.reduce((n,s)=>n+cold.get(s).bytes.length,0);
+ a.send({op:'list'});
+ assert((await a.read(m=>m.list)).list.length>=61);
+ const old=sessions.get(first[0]);
+ assert(cold.has(old));
+ a.send({op:'get',id:old.id,observeOnly:true});
+ await a.read(m=>m.session?.id===old.id);
+ assert(cold.has(old));
+ a.send({op:'get',id:old.id});
+ const restored=(await a.read(m=>m.history?.id===old.id)).history;
+ assert.equal(restored.turns[0].answer,payload+'0');
+ assert.deepEqual(old.turns[0].sources,['/tmp/studio-fixture.png']);
+ assert(!('sources' in restored.turns[0]));
+ console.log('PASS 60 chats + import, active protection, lazy restore, attachments',packed.length,'packed into',bytes,'bytes');
 }finally{
  for(const ws of sockets)ws.terminate();
  hub.close();

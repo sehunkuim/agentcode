@@ -8,7 +8,7 @@ import readline from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { knownHost,find,files,spawnSsh } from './backend.mjs';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, deflate, inflateSync } from 'node:zlib';
 import { ReviewQueue, LIMIT } from './reviews.mjs';
 const reviews=new ReviewQueue();
 function reviewState(ws){
@@ -698,6 +698,49 @@ function recover(s){
 const hub=new WebSocketServer({...(upgrade?{noServer:true}:{host:'127.0.0.1',port}),maxPayload:600000,verifyClient:({origin,req})=>
  ['http://localhost:4173','http://127.0.0.1:4173'].includes(origin)&&req.headers.host==='127.0.0.1:'+port
 });
+// Keep metadata available across workspaces. Only inactive transcripts are
+// compressed, without writing local chat contents or attachments to disk.
+const cold=new WeakMap(), warmCount=12;
+function replaceTurns(turns){
+ cold.delete(this);
+ Object.defineProperty(this,'turns',{value:turns,writable:true,enumerable:true,configurable:true});
+}
+function restoreTurns(){
+ const {bytes,sources}=cold.get(this);
+ const turns=JSON.parse(inflateSync(bytes).toString());
+ for(const [i,value] of sources)Object.defineProperty(turns[i],'sources',{value});
+ replaceTurns.call(this,turns);
+ return turns;
+}
+function idleChat(s){
+ return !s.running&&!s.proc&&!s.queue?.length&&!cold.has(s)&&
+  ![...hub.clients].some(ws=>!ws.observeOnly&&ws.selected===s.id);
+}
+async function compactChats(){
+ if(sessions.size<=warmCount)return;
+ const activeReviews=new Set([...reviews.entries.values()].map(e=>e.turn));
+ const candidates=[...sessions.values()].filter(idleChat)
+  .sort((a,b)=>(b.lastViewed||b.time)-(a.lastViewed||a.time)).slice(warmCount);
+ let count=0;
+ for(const s of candidates){
+  if(!idleChat(s)||sessions.get(s.id)!==s)continue;
+  const turns=s.turns, last=turns.at(-1), viewed=s.lastViewed;
+  if(!last||turns.some(t=>activeReviews.has(t)))continue;
+  const raw=JSON.stringify(turns);
+  const bytes=await new Promise(resolve=>deflate(raw,{level:1},(err,b)=>resolve(err?null:b)));
+  if(!bytes||!idleChat(s)||sessions.get(s.id)!==s||turns!==s.turns||
+     last!==turns.at(-1)||viewed!==s.lastViewed)continue;
+  const sources=[];
+  turns.forEach((t,i)=>{if(t.sources?.length)sources.push([i,t.sources])});
+  cold.set(s,{bytes,sources,status:observation(s)});
+  Object.defineProperty(s,'turns',{get:restoreTurns,set:replaceTurns,enumerable:true,configurable:true});
+  if(++count===8)break;
+ }
+}
+function scheduleCompaction(){
+ setTimeout(()=>compactChats().catch(()=>{}).finally(scheduleCompaction),15000).unref();
+}
+scheduleCompaction();
 export function upgradeChat(req,socket,head){
  if(!upgrade)return socket.destroy();
  hub.handleUpgrade(req,socket,head,ws=>hub.emit('connection',ws,req));
@@ -770,7 +813,6 @@ hub.on('connection',(ws,req)=>{
       if(previous&&!found)throw Error('Conversation changed. Refresh history.');
       const nativeTime=result.nativeTime||result.transcript.at(-1)?.time||Date.now();
       if(!found){
-       if(sessions.size>=40)throw Error('Chat limit reached');
        found={id:randomUUID(),agent:r.agent,host:r.host,root:r.root,ref:r.ref,turns:result.transcript,running:false,title:result.transcript[0]?.prompt.slice(0,54)||r.agent,time:Date.now()};
        found.account=r.account;
        found.time=found.nativeTime=nativeTime;
@@ -796,14 +838,14 @@ hub.on('connection',(ws,req)=>{
    if(r.op==='list')return send({queueVersion:1,profiles:true,list:[...sessions.values()].filter(s=>matches(s,r)).map(meta).sort((a,b)=>b.time-a.time)});
    let s=sessions.get(r.id);
    if(s&&!matches(s,r))throw Error('Different account or bot');
-   if(s&&r.op==='get'&&!r.observeOnly)recover(s);
+   if(s&&r.op==='get'&&!r.observeOnly){s.lastViewed=Date.now();recover(s)}
    if(isQueue)return queueRequest(ws,s,r);
    if(r.op==='decision'&&s?.proc&&ws.selected===s.id){
     s.proc.stdin.write(JSON.stringify({id:r.requestId,decision:r.decision})+'\n');return
    }
    if(r.op==='get'){
     ws.selected=s?.id;ws.observeOnly=r.observeOnly===true;ws.lastStatus=undefined;
-    if(ws.observeOnly&&s)return send(observation(s));
+    if(ws.observeOnly&&s)return send(cold.get(s)?.status??observation(s));
     return send({...queueState(s),requestedId:r.id,history:s?{...meta(s),turns:s.turns}:null});
    }
    if(r.op==='diff'){
@@ -812,12 +854,11 @@ hub.on('connection',(ws,req)=>{
     return send({pair,file:r.file,turn:r.turn,id:s.id});
    }
    if(r.op==='stop'&&s?.proc){delete s.interruptKey;s.turns.at(-1).stopped=true;s.proc.stdin.write('stop\n');return}
-   if(r.op==='remove'&&s&&!s.running){for(const t of s.turns)reviews.detach(t);sessions.delete(s.id);return send({removed:s.id})}
+   if(r.op==='remove'&&s&&!s.running){if(!cold.has(s))for(const t of s.turns)reviews.detach(t);sessions.delete(s.id);return send({removed:s.id})}
    if(r.op!=='send')throw Error('Session unavailable');
    if(!s&&!r.id&&!r.action&&!r.regenerate&&r.agent==='codex'&&validId(r.ref))
     s=[...sessions.values()].find(t=>matches(t,r)&&t.agent===r.agent&&t.host===r.host&&t.root===r.root&&t.ref===r.ref);
    if(!s){
-    if(sessions.size>=40)throw Error('Close an unused chat first (40 chat limit)');
     if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string'||!r.root)throw Error('Invalid workspace');
     s={id:randomUUID(),host:r.host,root:r.root,agent:r.agent,account:r.account,bot:r.bot,turns:[],ref:validId(r.ref)?r.ref:undefined};
    }
