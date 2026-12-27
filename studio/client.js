@@ -2297,6 +2297,7 @@ function renderThreads(threads) {
 	p.refreshNames=()=>renderThreads(threads);
 	for (const t of threads) {
 		const s={...active,...shelf.scope(),agent:'codex',ref:t.id,title:t.title,time:t.time*1000};
+		if(isHiddenSession(data,s))continue;
 		s.title=sessionAlias(data,s)||s.title;
 		const line=el('div','',p);
 		line.className='projectChat';
@@ -4036,7 +4037,7 @@ function rememberThreads(w,agent,threads){
 	}
 	if(changed)saveProjects(data);
 }
-function mergedHistory(data){
+function mergedHistory(data,hidden=false){
 	const rows=store.map(s=>({...s}));
 	const refs=new Map(rows.filter(s=>s.ref).map(s=>[key(s)+s.agent+':'+s.ref,s]));
 	for(const {w,agent,threads} of remoteThreads.values()){
@@ -4059,7 +4060,7 @@ function mergedHistory(data){
 	const seen=new Set(rows.flatMap(projectKeys));
 	for(const s of projectCopies(data))if(!projectKeys(s).some(k=>seen.has(k)))rows.push(s);
 	for(const s of rows)s.title=sessionAlias(data,s)||cliTitle(s)||s.title;
-	return rows.sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
+	return rows.filter(s=>isHiddenSession(data,s)===hidden).sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
 }
 function readRemote(s){
 	if(!connected||openingThread)return;
@@ -4088,10 +4089,11 @@ function hostLabel(parent, host) {
 	label.title = host;
 	icon(label, host === 'Local' ? 'desktop' : 'server');
 }
-function historyRow(parent, s, onSelect) {
+function historyRow(parent, s, onSelect, hidden=false) {
 	const row = button(parent, '', onSelect, [s.title, agents[s.agent], s.host, s.root].join('  ·  '));
 	row.className = 'historyRow';
-	renameControl(parent,row,s);
+	if(hidden)row.disabled=true;
+	else renameControl(parent,row,s);
 	if (s.id && s.id === selected) row.setAttribute('aria-current', 'true');
 	const mark = el('span', '', row);
 	mark.className = 'agentBadge';
@@ -4175,16 +4177,74 @@ async function renameSession(s){
 	historyDraw?.();
 	$('threads')?.refreshNames?.();
 }
+function isHiddenSession(data,s){
+	return !!(s?.ref&&!s.running&&data.hiddenThreads?.[projectKeys(s)[0]]);
+}
+function forgetSession(id){
+	if(!id)return;
+	if(selected===id)reset();
+	if(recentProjectSession?.id===id)recentProjectSession=undefined;
+	localQueues.delete(id);
+	chatDrafts.delete(id);
+	store=store.filter(s=>s.id!==id);
+}
+function removeFromService(s){
+	// A project can contain sessions from another SSH host or profile.
+	// Address the original service and wait for its answer before editing the list.
+	return new Promise((resolve,reject)=>{
+		const ws=new WebSocket(sessionEndpoint(s.host,s.agent,s.account));
+		const timer=setTimeout(()=>ws.close(),10000);
+		ws.onopen=()=>ws.send(JSON.stringify({op:'remove',id:s.id,ref:s.bot?undefined:s.ref,
+			host:s.host,root:s.root,agent:s.agent,account:s.account,bot:s.bot}));
+		ws.onmessage=e=>{
+			const msg=JSON.parse(e.data);
+			if(msg.removed||msg.absent)resolve(msg);
+			else reject(Error(msg.error||'세션 삭제를 확인하지 못했습니다.'));
+			ws.close();
+		};
+		ws.onclose=()=>{clearTimeout(timer);reject(Error('채팅 서비스 연결을 확인하세요.'))};
+	});
+}
+async function deleteSession(s){
+	const id=s.id;
+	if(s.running||id&&selected===id&&(busy||pending))return notice('작업을 종료한 뒤 삭제하세요.');
+	if(!await ask('세션을 삭제할까요?',s.ref?
+		'AgentCode 대화와 프로젝트 연결을 삭제합니다. CLI 원본은 숨긴 세션에서 다시 표시할 수 있습니다. 작업 파일은 유지됩니다.':
+		'AgentCode 대화와 프로젝트 연결을 삭제합니다. 이 작업은 되돌릴 수 없습니다. 작업 파일은 유지됩니다.',
+		'삭제',{warning:true,scope:[s.title,agents[s.agent],s.host,s.root].filter(Boolean).join(' · ')}))return;
+	try{
+		const result=await removeFromService(s);
+		const data=readProjects();
+		const removed={...s,id:result.removed||id,ref:result.ref||s.ref};
+		for(const k of new Set([...projectKeys(s),...projectKeys(removed)])){
+			delete data.members[k];
+			if(data.titles)delete data.titles[k];
+		}
+		if(removed.ref){
+			data.hiddenThreads??={};
+			data.hiddenThreads[projectKeys(removed)[0]]=true;
+		}
+		forgetSession(removed.id);
+		saveProjects(data);
+		if(removed.id)localStorage.setItem('agentcode.removedChat',removed.id);
+		historyDraw?.(true);
+		$('threads')?.refreshNames?.();
+	}catch(e){notice(e.message)}
+}
 function renameControl(parent,row,s){
 	const edit=button(parent,'',()=>renameSession(s),'세션 이름 변경 (F2)');
 	edit.className='renameSession';
 	edit.setAttribute('aria-label','세션 이름 변경 · '+(s.title||'새 대화'));
 	icon(edit,'rename');
-	row.setAttribute('aria-keyshortcuts','F2');
+	const remove=button(parent,'',()=>deleteSession(s),'세션 삭제 (Delete)');
+	remove.className='deleteSession';
+	remove.setAttribute('aria-label','세션 삭제 · '+(s.title||'새 대화'));
+	icon(remove,'trash');
+	row.setAttribute('aria-keyshortcuts','F2 Delete');
 	row.addEventListener('keydown',e=>{
-		if(e.key!=='F2'||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return;
+		if(!['F2','Delete'].includes(e.key)||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return;
 		e.preventDefault();e.stopPropagation();
-		if(!e.repeat)edit.click();
+		if(!e.repeat)(e.key==='F2'?edit:remove).click();
 	});
 }
 function projectOf(data,s){
@@ -4554,7 +4614,8 @@ function drawRail(){
 	projectList.scrollTop=top;
 }
 window.addEventListener('storage',e=>{
-	if(e.key!==projectStorage)return;
+	if(e.key==='agentcode.removedChat'&&e.newValue){forgetSession(e.newValue);historyDraw?.(true)}
+	else if(e.key!==projectStorage)return;
 	drawRail();
 	$('threads')?.refreshNames?.();
 	if(connected)send({op:'list'});
@@ -4639,6 +4700,11 @@ function showHistory(organizeCurrent=false) {
 	const footer = el('div', '', panel);
 	footer.className = 'historyFooter';
 	const count = el('span', '', footer);
+	let hidden=false;
+	const toggleHidden=button(footer,'숨긴 세션',()=>{
+		hidden=!hidden;filter='*';chooser.hidden=true;draw();
+	});
+	toggleHidden.id='hiddenSessions';
 	if(!shelf.scope().bot){
 		if(active.host==='Local'&&(!shelf.scope().account||agent.value==='codex'))button(footer, 'Codex history ↗', browseCodex);
 		button(footer, 'Resume by ID…', resume);
@@ -4724,7 +4790,10 @@ function showHistory(organizeCurrent=false) {
 		list.replaceChildren();
 		for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.agent === provider));
 		const q = search.value.toLowerCase().trim();
-		const data=readProjects(),all=mergedHistory(data);
+		const data=readProjects(),all=mergedHistory(data,hidden);
+		toggleHidden.hidden=!hidden&&!Object.keys(data.hiddenThreads||{}).length;
+		toggleHidden.textContent=hidden?'목록으로':'숨긴 세션';
+		projects.hidden=hidden;
 		const tree=projectTree(data);
 		drawFolders(tree,data,all);
 		const names=new Map(tree.map(f=>[f.id,f.path]));
@@ -4739,14 +4808,23 @@ function showHistory(organizeCurrent=false) {
 		count.textContent = openingThread?'대화 여는 중…':loadingThreads.size?'CLI 동기화 중…':matches.length + ' / ' + all.length;
 		count.title=[...unavailableThreads].join(', ');
 		if(unavailableThreads.size)count.textContent+=' · 일부 기록 로드 실패';
-		if (!matches.length)
+		if(hidden&&!matches.length)el('p','현재 필터와 일치하는 숨긴 CLI 세션이 없습니다.',list);
+		else if (!matches.length)
 			el('p', loadingThreads.size?'이 폴더의 CLI 세션을 확인하고 있습니다.':filter&&filter!=='*'&&!all.some(s=>group.has(projectOf(data,s)))?'새 세션을 시작하거나 전체에서 기존 대화를 추가하세요.':all.length ? '검색 결과가 없습니다.' : unavailableThreads.size?count.title:'아직 저장된 대화가 없습니다.', list);
 		for (const s of matches){
 			const line=el('div','',list);line.className='projectChat';
 			historyRow(line, s, () => {
 				if(openingThread)return;
 				openHistoryRow(s);
-			});
+			},hidden);
+			if(hidden){
+				button(line,'복원',()=>{
+					const next=readProjects();
+					if(next.hiddenThreads)delete next.hiddenThreads[projectKeys(s)[0]];
+					if(saveProjects(next)){hidden=false;draw()}
+				}).className='restoreSession';
+				continue;
+			}
 			const name=names.get(projectOf(data,s));
 			const moveButton=button(line,'',()=>chooseProject(s),name?name+' · 프로젝트 변경':'프로젝트에 추가');
 			moveButton.className='moveProject';
@@ -4835,15 +4913,10 @@ $('more').onclick = () => {
 		$('popup').close();
 		loadCatalog(true);
 	});
-	if (selected && !busy)
-		button(panel, 'Remove chat from agentcode', async () => {
-			const id = selected;
-			if (await ask('대화를 삭제할까요?', 'agentcode에서 이 대화를 삭제합니다. 작업 폴더의 파일은 유지됩니다.', '삭제', {warning: true}) && id === selected && !busy) {
-				send({ op: 'remove', id: selected });
-				$('popup').close();
-				reset();
-			}
-		});
+	if(session&&!busy)button(panel,'세션 삭제…',()=>{
+		$('popup').close();
+		deleteSession(session);
+	});
 };
 function changeIdentity(restore=true,accountSwitch=false){
 	leaveSession();
@@ -4876,14 +4949,17 @@ function useSshLogin(){
 function profileSocket(url,provider,id){
 	return url&&new URL(url).port==='4177'&&provider==='agy'&&id?'ws://127.0.0.1:4180':url;
 }
+function sessionEndpoint(host,provider,account){
+	const primary='ws://127.0.0.1:4174';
+	// During an in-place upgrade the old host still owns the existing chat process.
+	const endpoint=upgradedHost(host)?serviceFor(host).replace(/^http/,'ws'):profileChat===undefined&&primary.endsWith(':4174')&&location.port==='4173'?'ws://127.0.0.1:4177':primary;
+	return profileSocket(endpoint,provider,account);
+}
 function connect() {
 	drawCliStatus();
 	checkCli();
-	const primary='ws://127.0.0.1:4174';
-	// During an in-place upgrade the old host still owns the existing chat process.
-	const endpoint=upgradedHost(active.host)?serviceFor(active.host).replace(/^http/,'ws'):profileChat===undefined&&primary.endsWith(':4174')&&location.port==='4173'?'ws://127.0.0.1:4177':primary;
 	serverQueue=false;
-	chat=new WebSocket(profileSocket(endpoint,agent.value,shelf.scope().account));
+	chat=new WebSocket(sessionEndpoint(active.host,agent.value,shelf.scope().account));
 	chat.onopen = () => {
 		connected = true;
 		if(!peer)shelf.inspectOther();
@@ -5015,17 +5091,6 @@ function connect() {
 				requestHistory = false;
 				showHistory();
 			}
-			return;
-		}
-		if(msg.removed){
-			const projects=readProjects();
-			for(const row of projectCopies(projects))if(row.id===msg.removed){
-				for(const k of projectKeys(row)){delete projects.members[k];if(projects.titles)delete projects.titles[k];}
-			}
-			localQueues.delete(msg.removed);
-			chatDrafts.delete(msg.removed);
-			store=store.filter(s=>s.id!==msg.removed);
-			saveProjects(projects);
 			return;
 		}
 		if (msg.selected) {

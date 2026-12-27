@@ -193,6 +193,17 @@ try{
  assert.equal(restored.turns[0].answer,payload+'0');
  assert.deepEqual(old.turns[0].sources,['/tmp/studio-fixture.png']);
  assert(!('sources' in restored.turns[0]));
+ d.send({op:'remove',id:native});
+ assert.match((await d.read(m=>m.error)).error,/작업/);
+ a.send({op:'remove',id:old.id,root:'/wrong'});
+ assert((await a.read(m=>m.error)).error);
+ assert(sessions.has(old.id));
+ a.send({op:'remove',id:old.id});
+ assert.equal((await a.read(m=>m.removed)).removed,old.id);
+ assert(!sessions.has(old.id));
+ a.send({op:'remove',ref:imported});
+ assert.equal((await a.read(m=>m.removed)).ref,imported);
+ console.log('PASS reject active and wrong-scope deletion, remove by ID and native reference');
  console.log('PASS 60 chats + import, active protection, lazy restore, attachments',packed.length,'packed into',bytes,'bytes');
 }finally{
  for(const ws of sockets)ws.terminate();

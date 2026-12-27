@@ -46,6 +46,8 @@ Private journals in `~/.agcode/runs` contain CLI output, potentially including s
 
 ![Project folders, multiple providers and bot shortcuts](docs/images/projects.png)
 
+Focus a chat in the project sidebar or history and use `F2` to rename it or `Delete` to remove it. Running and queued chats are protected. Removal preserves workspace files and native CLI transcripts. Restore a synced CLI entry from the hidden sessions view in history. This does not restore custom labels or project membership.
+
 Group conversations across hosts, rename sessions, and reopen supported CLI conversations with `/resume`. Each bot has its own folder and instructions in `SOUL.md` and `memory.md`. Add profiles from the accounts bar. Quota information depends on the CLI. Some desktop-only extensions may be incompatible.
 
 The screenshots show the real interface with illustrative code, hosts and responses. The current UI mixes Korean and English.

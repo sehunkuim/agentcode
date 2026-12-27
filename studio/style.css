@@ -2482,18 +2482,24 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 #decision #decisionReset {margin-right:auto;color:var(--studio-textLink-foreground,#82bffa)}
 .projectPane .railSession {display:flex;align-items:center;gap:1px}
 .projectPane .railSession .railOpen {flex:1;min-width:0}
-.projectPane .railSession .renameSession,#popup .projectChat .renameSession {
+.projectPane .railSession :is(.renameSession,.deleteSession),#popup .projectChat :is(.renameSession,.deleteSession) {
  display:inline-flex;align-items:center;justify-content:center;flex:none;
  width:26px;height:27px;padding:5px;border-radius:5px;
  color:var(--studio-descriptionForeground,var(--studio-ink))
 }
-#popup .projectChat .renameSession {margin-inline:2px}
-#popup .projectChat .renameSession svg {width:15px;height:15px}
+#popup .projectChat :is(.renameSession,.deleteSession) {margin-inline:2px}
+#popup .projectChat :is(.renameSession,.deleteSession) svg {width:15px;height:15px}
 @media (hover:hover) {
- .projectPane .railSession:not(:hover,:focus-within) .renameSession {opacity:0}
- .projectPane .railSession:has([aria-current=true]):not(:hover,:focus-within) .renameSession {opacity:.7}
+ .projectPane .railSession:not(:hover,:focus-within) :is(.renameSession,.deleteSession) {opacity:0}
+ .projectPane .railSession:has([aria-current=true]):not(:hover,:focus-within) :is(.renameSession,.deleteSession) {opacity:.7}
 }
-.projectPane .renameSession:focus-visible,#popup .renameSession:focus-visible {outline:1px solid var(--studio-focusBorder,#59aaff)}
+.projectPane :is(.renameSession,.deleteSession):focus-visible,#popup :is(.renameSession,.deleteSession):focus-visible {outline:1px solid var(--studio-focusBorder,#59aaff)}
+.projectPane .railSession .deleteSession:hover,#popup .projectChat .deleteSession:hover {
+ color:var(--studio-errorForeground,#ec7777);background:color-mix(in srgb,currentColor 12%,transparent)
+}
+#popup #hiddenSessions[hidden],#popup .chatProjects[hidden]{display:none}
+#popup .projectChat .restoreSession{width:auto;color:var(--accent)}
+#popup .historyFooter{flex-wrap:wrap}
 /* ContextView positions VS Code menus and hovers against the viewport.
    Escape the editor's two overflow clips without letting the editor itself
    spill into chat during a resize. Keep the chat's own z-indexes local. */

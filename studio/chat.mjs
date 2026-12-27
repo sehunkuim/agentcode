@@ -854,7 +854,16 @@ hub.on('connection',(ws,req)=>{
     return send({pair,file:r.file,turn:r.turn,id:s.id});
    }
    if(r.op==='stop'&&s?.proc){delete s.interruptKey;s.turns.at(-1).stopped=true;s.proc.stdin.write('stop\n');return}
-   if(r.op==='remove'&&s&&!s.running){if(!cold.has(s))for(const t of s.turns)reviews.detach(t);sessions.delete(s.id);return send({removed:s.id})}
+   if(r.op==='remove'){
+    if(!s&&r.ref&&validId(r.ref))s=[...sessions.values()].find(t=>matches(t,r)&&t.host===r.host&&t.root===r.root&&t.agent===r.agent&&t.ref===r.ref);
+    if(!s)return send({absent:true});
+    if(s.host!==r.host||s.root!==r.root||s.agent!==r.agent||r.ref&&s.ref!==r.ref)throw Error('Different workspace or provider');
+    if(s.running||s.proc||s.queue?.length)throw Error('작업을 종료하고 대기열을 비운 뒤 삭제하세요.');
+    if(tickets&&uuid.test(s.id)&&fs.existsSync(path.join(tickets,s.id+'.json')))throw Error('SSH 연결을 복구하고 작업 상태를 확인한 뒤 삭제하세요.');
+    if(!cold.has(s))for(const t of s.turns)reviews.detach(t);
+    sessions.delete(s.id);
+    return send({removed:s.id,ref:s.ref});
+   }
    if(r.op!=='send')throw Error('Session unavailable');
    if(!s&&!r.id&&!r.action&&!r.regenerate&&r.agent==='codex'&&validId(r.ref))
     s=[...sessions.values()].find(t=>matches(t,r)&&t.agent===r.agent&&t.host===r.host&&t.root===r.root&&t.ref===r.ref);
