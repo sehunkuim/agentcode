@@ -35,6 +35,10 @@ def main():
             exe = sys.executable
         if shutil.which(exe):
             kernels[name] = (spec.get('display_name') or name, exe)
+    if Path(sys.prefix) == Path.home()/'.agcode/jupyter':
+        kernels['agentcode-ssh'] = ('Python (AgentCode)', sys.executable)
+        if kernels.get('python3', ('',''))[1] == sys.executable:
+            kernels.pop('python3')
     for target in ('.venv','venv'):
         exe = root / target / 'bin/python'
         if os.access(exe,os.X_OK) and any((exe.parent.parent/'lib').glob('python*/site-packages/ipykernel')):
@@ -49,7 +53,7 @@ def main():
     if name not in kernels:
         raise ValueError('SSH 커널을 찾지 못했습니다. 커널 목록을 다시 여세요.')
     km = KernelManager(kernel_name=name if name in specs else 'python3')
-    if name.startswith('project-') and name not in specs:
+    if name=='agentcode-ssh' or name.startswith('project-') and name not in specs:
         km.kernel_spec.argv = [kernels[name][1], '-m', 'ipykernel_launcher', '-f', '{connection_file}']
     requests = queue.Queue()
     closed = threading.Event()

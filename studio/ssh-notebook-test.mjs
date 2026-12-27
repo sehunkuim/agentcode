@@ -1,5 +1,8 @@
 import {chromium} from 'playwright-core';
 import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+import {WebSocketServer} from 'ws';
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 
 const host=process.argv[2];
@@ -10,10 +13,27 @@ assert(/^\/tmp\/agentcode-nb-[a-zA-Z0-9]+$/.test(root));
 const actual=ssh('hostname');
 const path=root+'/hello.ipynb';
 ssh('cat > '+path,JSON.stringify({cells:['x=42','import socket,sys,os;print(socket.gethostname(),sys.executable,os.getcwd(),x)'].map(code=>({cell_type:'code',metadata:{},source:[code],outputs:[],execution_count:null})),metadata:{kernelspec:{name:'agentcode-local',display_name:'agentcode (Python)',language:'python'},language_info:{name:'python'}},nbformat:4,nbformat_minor:4}));
+const install=process.argv.includes('--install');
+let testServer;
+if(install){
+ // Install in an isolated remote home with no system packages in discovery.
+ const source=fs.readFileSync('ssh-notebook.mjs','utf8')
+  .replace("'./backend.mjs'",JSON.stringify(import.meta.resolve('./backend.mjs')))
+  .replace("new URL('./ssh-notebook.py',import.meta.url)",'new URL('+JSON.stringify(import.meta.resolve('./ssh-notebook.py'))+')')
+  .replace('q.host,cmd]',"q.host,'export HOME="+root+"; '+cmd.replace('p=python3;', 'p=python3; export PYTHONNOUSERSITE=1;')]");
+ const {attachNotebook}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ testServer=new WebSocketServer({host:'127.0.0.1',port:0,path:'/notebook',verifyClient:({origin})=>origin==='http://127.0.0.1:4173'});
+ testServer.on('connection',attachNotebook);
+ if(!testServer.address())await once(testServer,'listening');
+}
 const browser=await chromium.launch({channel:'chrome'});
 const p=await browser.newPage({viewport:{width:1630,height:920}});
 p.setDefaultTimeout(18000);
 try{
+ if(install){
+  await p.route('**/client.js',r=>r.fulfill({contentType:'application/javascript',body:fs.readFileSync('client.js','utf8').replace("if(action==='notebook'){","if(action==='notebook'){return {...active,url:'ws://127.0.0.1:"+testServer.address().port+"/notebook'};")}));
+  await p.route('**/out/remote-ssh/extension.js*',r=>r.fulfill({path:'remote-ssh/extension.js'}));
+ }
  await p.addInitScript(w=>{sessionStorage.workspace=JSON.stringify(w);localStorage.width='360'}, {host,root});
  await p.routeWebSocket(/:41(?:74|77|87)\/$/,ws=>ws.onMessage(()=>{}));
  p.on('pageerror',e=>console.log(e.message.slice(0,170)));
@@ -30,7 +50,16 @@ try{
  await p.getByText('Run All',{exact:true}).first().waitFor();
  await p.waitForTimeout(3800);
  const select=p.getByText('Select Kernel',{exact:true}).first();
- if(await select.isVisible()){
+ if(install){
+  await select.click();
+  const box=p.locator('.quick-input-widget').first();
+  await p.waitForTimeout(800);
+  console.log((await box.innerText()).slice(0,300));
+  await box.getByText('Install Python Kernel on SSH…',{exact:false}).first().click();
+  await p.click('#decisionAccept');
+  console.log('PASS SSH installation command started');
+  await p.locator('.notebookOverlay').first().getByText('SSH · '+host+' · ',{exact:false}).first().waitFor({timeout:195000});
+ }else if(await select.isVisible()){
   await select.click();await p.waitForTimeout(1000);
   const box=p.locator('.quick-input-widget').first();
   assert(!/agentcode-local|Python Environments/.test(await box.innerText()));
@@ -47,12 +76,17 @@ try{
   const out=nb.cells[1].outputs[0];
   if(out){
    console.log('cell output',JSON.stringify(out).slice(0,220));
-   assert(out.text.join('').includes(actual+' '));assert(out.text.join('').includes(root+' 42'));
+   if(install)assert(out.text.join('').includes(root+'/.agcode/jupyter/bin/python'));assert(out.text.join('').includes(actual+' '));assert(out.text.join('').includes(root+' 42'));
    console.log('PASS SSH notebook UI');break;
   }
   if(i===17)throw Error('No SSH result');
  }
 }finally{
  await p.screenshot({path:'dist/ssh-nb.png'});
- await browser.close();ssh('rm -f '+path+'; rmdir '+root+' 2>/dev/null || true');
+ await browser.close();
+ if(testServer){
+  testServer.close();
+  ssh('python3 -', 'import shutil;shutil.rmtree("'+root+'/.agcode",ignore_errors=True)');
+ }
+ ssh('rm -f '+path+'; rmdir '+root+' 2>/dev/null || true');
 }

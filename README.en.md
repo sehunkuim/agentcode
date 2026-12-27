@@ -36,9 +36,13 @@ Type `/mcp` in chat to see registered servers and suggested services, or add an 
 
 Codex and Claude Code use their CLI catalogs. Antigravity uses cached marketplace metadata first and queries the [official public catalogs](https://antigravity.google/docs/marketplace/?tab=cli) when the cache is empty. Offline results may be limited. The last regular workspace and each folder's chat layout, split widths and selected agents are remembered when you reopen the app.
 
+## Startup and memory
+
+SSH file connections warm up in the background. Editors, extension hosts and file watchers load when you first open a workspace. Previously opened workspaces retain drafts, editors and terminals. Close an unused workspace from its server context menu. While typing, the chat batches intermediate renders, while approvals and final replies stay immediate.
+
 ## Run notebooks on SSH hosts
 
-Open an `.ipynb` under the SSH workspace. Use **Select Kernel → Remote - SSH (agentcode)** and verify the host and interpreter path. The picker lists remote Python kernels and project `.venv` or `venv` interpreters with ipykernel. If Jupyter is missing, you can approve installation into `~/.agcode/jupyter`. Only run cells in trusted folders. Kernels start on demand over SSH, without an exposed Jupyter web server. Closing a notebook or losing SSH can discard kernel state.
+Open an `.ipynb` under the SSH workspace. Use **Select Kernel → Remote - SSH (agentcode)** and verify the host and interpreter path. The picker lists remote Python kernels and project `.venv` or `venv` interpreters with ipykernel. If Jupyter is missing, choose **Select Kernel → Install Python Kernel on SSH…** and approve installation into `~/.agcode/jupyter`. Only run cells in trusted folders. Kernels start on demand over SSH, without an exposed Jupyter web server. Closing a notebook or losing SSH can discard kernel state.
 
 ## Reconnect to SSH tasks
 

@@ -398,7 +398,7 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 	const request = ++switchId;
 	const valid = () => request === switchId && foreground();
 	botId=botId||historyTarget?.row?.bot||undefined;
-	const previous = pool.find(w,botId) || (botId?null:pool.warming(w));
+	const previous = pool.find(w,botId);
 	const indicator = setTimeout(() => {
 		if (!valid()) return;
 		$('targets').setAttribute('aria-busy','true');
@@ -408,8 +408,12 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 		iconAction(status,'closeChat','전환 취소',cancelSwitch);
 	},150);
 	try {
-		let entry = await previous;
-		const info = entry ? entry.workspace : (await openSshFolder(w.host,()=>api('info', { ...w, capabilities:true }))).value;
+		let entry = previous;
+		const ready = (entry||botId)?null:await Promise.resolve(pool.warming(w)).catch(()=>null);
+		// An older top-level window returns a prepared frame until it reloads.
+		if(ready?.workspace&&ready.api)entry=ready;
+		if(!valid())return;
+		const info = entry ? entry.workspace : ready || (await openSshFolder(w.host,()=>api('info', { ...w, capabilities:true }))).value;
 		if (!valid()) return;
 		w = {host:w.host,root:typeof info === 'string' ? info : info.root};
 		$('popup').close();
@@ -824,6 +828,10 @@ function syncSshHosts() {
 }
 async function sshAction(action, host) {
 	if(action==='workspace')return {...active};
+	if(action==='installNotebook'){
+		if(active.host==='Local')return false;
+		return !!await ask('SSH Python 커널 설치', '서버의 ~/.agcode/jupyter 전용 환경에 ipykernel을 설치합니다. 기존 프로젝트 환경은 변경하지 않습니다.', '설치', {scope:active.host+' · '+active.root});
+	}
 	if(action==='notebook'){
 		if(active.host==='Local')return;
 		const endpoint=sshNotebook?(upgradedHost(active.host)?serviceFor(active.host):location.origin):'http://127.0.0.1:4192';
@@ -960,6 +968,17 @@ if(!peer && sshNativeRequested){
 	}catch(error){notice('기본 SSH 모드로 연결합니다. '+error.message);}
 }
 const native = Boolean(runtime.remoteAuthority) && (runtime.sshHost ? runtime.sshHost===active.host : active.host==='Local');
+if(active.host!=='Local'){
+	const ssh=extensions.find(e=>e.packageJSON.name==='remote-ssh')?.packageJSON;
+	if(ssh){
+		ssh.enabledApiProposals=['notebookKernelSource'];
+		const command='agentcode.ssh.installKernel';
+		ssh.contributes.commands.push({command,title:'Install Python Kernel on SSH…',category:'Remote-SSH'});
+		ssh.contributes.menus={...ssh.contributes.menus,
+			'notebook/kernelSource':[{command,when:'notebookType == jupyter-notebook'}],
+			'notebook/toolbar':[{command,group:'kernel',when:'notebookType == jupyter-notebook && notebookKernelCount == 0'}]};
+	}
+}
 if(native){
 	const ssh=extensions.find(e=>e.packageJSON.name==='remote-ssh')?.packageJSON;
 	if(ssh){
@@ -3340,19 +3359,26 @@ window.addEventListener('storage',event=>{
 	if(event.key===comparisonKey||event.key===null)showComparisonLimit(limited);
 });
 let typingUntil=0,turnPaint=0,lastTurnPaint=0;
-function paintLatest(t,working,first){
+function paintLatest(t,working,first,urgent=false){
 	clearTimeout(turnPaint);
 	const paint=()=>{
 		if(conversation.at(-1)!==t)return;
-		lastTurnPaint=performance.now();
+		const now=performance.now();
+		if(working&&!first&&!urgent){
+			// Bound feedback delay during continuous typing, but let a short
+			// burst of keystrokes finish before parsing another Markdown tree.
+			const interval=foreground()?120:1500;
+			const typing=Math.max(typingUntil-now,(window.top.agentcodeTypingUntil||0)-Date.now()-200);
+			const delay=Math.min(lastTurnPaint+1500-now,Math.max(typing,lastTurnPaint+interval-now));
+			if(delay>1){turnPaint=setTimeout(paint,Math.ceil(delay));return}
+		}
+		lastTurnPaint=now;
 		const restore=readingAnchor(t.id);
 		renderTurn(t,working);
 		restore?.();
 		scrollEnd();
 	};
-	if(working&&!first&&performance.now()<typingUntil){
-		turnPaint=setTimeout(paint,Math.max(0,Math.min(160,lastTurnPaint+360-performance.now())));
-	}else paint();
+	paint();
 }
 // Keep the complete model for resume and review. Only mount older turns on demand.
 function mountHistory(){
@@ -3554,6 +3580,7 @@ function renderTurn(t, working, target=stream) {
 	(old||wrap).reviewKey=reviewKey;
 }
 function clearMessages() {
+	clearTimeout(turnPaint);
 	clearTimeout(turnPaint);
 	showComparisonLimit(false);
 	for (const body of stream.querySelectorAll('.body,.question')) body.dispose?.();
@@ -5185,7 +5212,8 @@ function connect() {
 		busy = msg.session.running;
 		showRecovery(msg.session);
 		if(!busy&&!t.finishedAt&&t.time)t.finishedAt=Date.now();
-		if(t.quota?.length)shelf.report(msg.session.agent,msg.session.account,{quota:t.quota});
+		const quotaChanged=t.id!==prev?.id||JSON.stringify(t.quota)!==JSON.stringify(prev?.quota);
+		if(t.quota?.length&&quotaChanged)shelf.report(msg.session.agent,msg.session.account,{quota:t.quota});
 		const needsApproval=Object.keys(t.approvals||{}).some(id=>!prev?.approvals?.[id]);
 		if((needsApproval||!busy&&!t.login&&!t.error&&!t.stopped)&&active.host!=='Local'&&!viewingChat()){
 			const id=msg.session.id;
@@ -5194,14 +5222,14 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
-		const changed = JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
+		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {
 			if(changed&&t.changes.length)files=null;
 			for (const c of t.changes) agentFileChanged(c);
 			git(true);
 		}
 		const first=t.id!==prev?.id;
-		paintLatest(t,busy,first);
+		paintLatest(t,busy,first,needsApproval||!!t.error);
 		if(!busy)drainLocal(t);
 		// New CLI sessions can receive an automatic title only after the first
 		// reply. Fetch once per thread, never per token or tool notification.
@@ -5209,7 +5237,7 @@ function connect() {
 			['codex','claude'].includes(msg.session.agent)&&!cliTitle(msg.session))
 			loadRemoteHistory(active,msg.session.agent);
 		if(first||!busy||wasBusy!==busy)updateControls();
-		else if(JSON.stringify(t.quota)!==JSON.stringify(prev?.quota)){drawQuota();updateMeter();}
+		else if(quotaChanged){drawQuota();updateMeter();}
 		else if(t.usage?.last?.totalTokens!==prev?.usage?.last?.totalTokens)updateMeter();
 	};
 }
@@ -5871,11 +5899,22 @@ slot.finish({
 		hidden=false;
 		if(pool.themeId)execute('studio.followTheme',pool.themeId).catch(()=>{});
 		layout.restore();
-		refreshTargets();
-		checkSshConfig();
-		setTargetsCollapsed(localStorage.compactTargets === 'true');
-		layout.resize();
-		setChat(chatVisible(), false);
+		const visible=chatVisible();
+		if(layout.dock.hidden===visible)setChat(visible,false);
+		else if(visible)requestAnimationFrame(acknowledge);
+		// Reuse the mounted pane first. Let it paint before refreshing
+		// unrelated sidebar and filesystem state.
+		requestAnimationFrame(()=>requestAnimationFrame(()=>{
+			if(!foreground())return;
+			refreshTargets();
+			checkSshConfig();
+			setTargetsCollapsed(localStorage.compactTargets === 'true');
+			layout.resize();
+			if(slot.slept&&Date.now()-slot.slept>1500){
+				scheduleReview(false);
+				execute('workbench.files.action.refreshFilesExplorer').catch(()=>{});
+			}
+		}));
 		if (botId !== undefined) shelf.activate(botId);
 		if (id && id !== selected) select(id);
 		if (!chat) connect();else useSshLogin();
@@ -5885,10 +5924,6 @@ slot.finish({
 		window.focus();
 		requestAnimationFrame(syncCaption);
 		if (slot.focus?.isConnected && !slot.focus.closest('#hostList,#botShelf')) slot.focus.focus({preventScroll:true});
-		if (slot.slept && Date.now()-slot.slept>1500) {
-			scheduleReview(false);
-			execute('workbench.files.action.refreshFilesExplorer').catch(()=>{});
-		}
 	},
 	release() {
 		releaseObservers();

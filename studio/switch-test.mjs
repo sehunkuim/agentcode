@@ -273,12 +273,12 @@ try{
  if(!process.argv.includes('--only-bots')){
  await p.waitForFunction(()=>document.body.dataset.preloaded==='true',null,{timeout:90000});
  assert.deepEqual(preflights.sort(),['alpha','beta','gamma','offline']);
- assert.equal(await p.locator('iframe.workspaceFrame[data-ready=true]').count(),3);
+ assert.equal(await p.locator('iframe.workspaceFrame[data-ready=true]').count(),0);
  assert.equal(await p.locator('iframe.workspaceFrame.front').count(),0);
  assert.deepEqual(await p.locator('#hostList [data-resident=true]').evaluateAll(list=>list.map(node=>node.dataset.host)),['Local','alpha','beta','gamma']);
  assert.equal(await p.evaluate(()=>document.body.dataset.workspaceHost),'Local');
  assert(!sent.some(r=>hosts.slice(1).includes(r.host)));
- console.log('PASS background preload, offline isolation, removed hosts skipped, no remote chat started');
+ console.log('PASS lightweight SSH preload, offline isolation, removed hosts skipped, no remote chat started');
  await go('Local','alpha');
  const a=await frame('alpha');
  await a.fill('#draft','alpha draft');

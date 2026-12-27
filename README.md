@@ -52,9 +52,13 @@ Code - OSS 편집기 옆에서 Codex, Claude Code, Antigravity CLI를 실행합�
 
 Codex와 Claude Code는 CLI에서 마켓 목록을 조회합니다. Antigravity는 로컬 마켓 캐시를 우선 사용하고, 캐시가 없으면 [공식 마켓](https://antigravity.google/docs/marketplace/?tab=cli)의 공개 목록을 요청합니다. 오프라인에서는 일부 예시만 표시될 수 있습니다. MCP 추천 주소는 [Microsoft Learn](https://learn.microsoft.com/training/support/mcp), [Context7](https://context7.com/docs/resources/all-clients), [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/), [Linear](https://linear.app/docs/mcp), [Notion](https://developers.notion.com/guides/mcp/get-started-with-mcp)의 연결 안내를 따릅니다.
 
+## 시작과 메모리 사용
+
+시작하면 SSH 파일 연결을 미리 준비합니다. 편집기, 확장 호스트, 파일 감시기는 서버의 첫 작업공간을 열 때 로드됩니다. 열어 본 작업공간은 편집 내용과 터미널을 유지합니다. 사용하지 않는 작업공간은 서버 아이콘의 우클릭 메뉴에서 닫을 수 있습니다. 답변 도중 입력할 때는 중간 화면 갱신을 묶습니다. 승인 요청과 최종 답변은 즉시 표시됩니다.
+
 ## SSH에서 Jupyter 실행하기
 
-SSH 폴더 안의 `.ipynb`를 열고 **Select Kernel → Remote - SSH (agentcode)**에서 서버 이름과 Python 경로를 확인하세요. 서버의 Python 커널과 ipykernel이 설치된 프로젝트 `.venv`, `venv`를 찾습니다. 서버에 Jupyter가 없으면 설치 동의 후 `~/.agcode/jupyter`에 전용 가상환경을 만듭니다. 셀 실행에는 신뢰한 폴더가 필요합니다.
+SSH 폴더 안의 `.ipynb`를 열고 **Select Kernel → Remote - SSH (agentcode)**에서 서버 이름과 Python 경로를 확인하세요. 서버의 Python 커널과 ipykernel이 설치된 프로젝트 `.venv`, `venv`를 찾습니다. 서버에 Jupyter가 없으면 **Select Kernel → Install Python Kernel on SSH…**를 선택하세요. 설치에 동의하면 `~/.agcode/jupyter`에 전용 가상환경을 만듭니다. 셀 실행에는 신뢰한 폴더가 필요합니다.
 
 노트북마다 첫 셀 실행 때 SSH로 커널을 시작합니다. 노트북을 닫거나 연결이 끊기면 커널 상태가 사라질 수 있습니다. 별도 Jupyter 웹 서버나 외부 공개 포트는 필요하지 않습니다.
 

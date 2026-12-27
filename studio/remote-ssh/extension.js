@@ -186,7 +186,7 @@ exports.activate = function(context) {
 	}
 	for (const {command, title, category} of context.extension.packageJSON.contributes.commands) {
 		const action = command.split('.').pop();
-		if(action==='terminal'||action==='output')continue;
+		if(action==='terminal'||action==='output'||action==='installKernel')continue;
 		context.subscriptions.push(vscode.commands.registerCommand(command, async () => {
 			if (['config','disconnect','refresh'].includes(action)) return run(action);
 			const pick = await chooseHost(run, action, category + ': ' + title);
@@ -322,20 +322,56 @@ function sshNotebooks(context,run){
    return s.tail;
   };
  }
+ let installing;
  async function load(){
   const w=await run('notebook');
   if(!w)return;
-  let result=await request(w,{});
+  const result=await request(w,{});
   if(result.setup){
-   if(!vscode.workspace.isTrusted)return vscode.window.showWarningMessage(result.error);
-   const action='SSH에 설치';
-   if(await vscode.window.showInformationMessage(w.host+' · ~/.agcode/jupyter 전용 가상환경에 ipykernel을 설치할까요?',action)!==action)return;
-   await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:w.host+' · Jupyter 설치 중'},()=>request(w,{setup:true}));
-   result=await request(w,{});
-   if(result.error)throw Error(result.error);
+   if(!installing){
+    const action='SSH에 설치';
+    vscode.window.showWarningMessage(w.host+' · '+result.error,action).then(value=>{
+     if(value===action)install();
+    });
+   }
+   return;
   }
   for(const k of result.kernels)register(w,k);
  }
+ async function setup(){
+  const doc=vscode.window.activeNotebookEditor?.notebook;
+  const w=await run('notebook');
+  if(!w)return;
+  if(!vscode.workspace.isTrusted){
+   const trust='작업 폴더 신뢰 관리';
+   if(await vscode.window.showWarningMessage('SSH 커널 설치에는 신뢰한 작업 폴더가 필요합니다.',trust)===trust)
+    await vscode.commands.executeCommand('workbench.trust.manage');
+   return;
+  }
+  if(!await run('installNotebook'))return;
+  const kernels=await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'SSH · '+w.host},async progress=>{
+   progress.report({message:'Python 가상환경 준비 및 ipykernel 설치 중…'});
+   const result=await request(w,{setup:true});
+   if(!result.installed)throw Error('설치 결과를 확인하지 못했습니다.');
+   progress.report({message:'설치된 커널 확인 중…'});
+   const check=await request(w,{});
+   if(!check.kernels?.length)throw Error(check.error||'설치 후 커널을 찾지 못했습니다.');
+   return check.kernels;
+  });
+  for(const k of kernels)register(w,k);
+  const item=kernels.find(k=>k.python.endsWith('/.agcode/jupyter/bin/python'))||kernels.find(k=>k.id==='python3')||kernels[0];
+  const ctl=controllers.get(item.id);
+  if(doc&&!doc.isClosed&&vscode.window.activeNotebookEditor?.notebook===doc){
+   ctl.updateNotebookAffinity(doc,vscode.NotebookControllerAffinity.Preferred);
+   const ok=await vscode.commands.executeCommand('_notebook.selectKernel',{id:ctl.id,extension:context.extension.id});
+   if(ok===false)return vscode.window.showInformationMessage(w.host+' · 설치 완료. Select Kernel에서 SSH 커널을 선택하세요.');
+  }
+  vscode.window.showInformationMessage(w.host+' · SSH 커널 설치 완료 · '+item.python);
+ }
+ function install(){
+  return installing??=setup().catch(e=>vscode.window.showErrorMessage('SSH 커널 설치 실패 · '+e.message)).finally(()=>{installing=null});
+ }
+ subs.push(vscode.commands.registerCommand('agentcode.ssh.installKernel',install));
  async function open(doc){
   if(doc.notebookType!=='jupyter-notebook')return;
   try{
@@ -343,7 +379,7 @@ function sshNotebooks(context,run){
    await loading;
    if(doc.isClosed)return;
    const meta=doc.metadata.metadata||doc.metadata;
-   const preferred=controllers.get(meta.kernelspec?.name)||controllers.get('project-.venv')||controllers.get('project-venv')||controllers.get('python3')||controllers.values().next().value;
+   const preferred=controllers.get(meta.kernelspec?.name)||controllers.get('project-.venv')||controllers.get('project-venv')||controllers.get('agentcode-ssh')||controllers.get('python3')||controllers.values().next().value;
    preferred?.updateNotebookAffinity(doc,vscode.NotebookControllerAffinity.Preferred);
   }catch(err){vscode.window.showErrorMessage(err.message)}
  }

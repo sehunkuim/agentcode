@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("agentcode Setup")]
 [assembly: AssemblyProduct("agentcode")]
-[assembly: AssemblyVersion("0.1.7.0")]
+[assembly: AssemblyVersion("0.1.8.0")]
 class Setup {
     const string title="agentcode Setup";
     static void Unpack(string folder) {

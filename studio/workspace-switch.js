@@ -7,14 +7,17 @@ function createPool(home) {
 	let current = home;
 	let pending;
 	const warming = new Map();
+	// Warm the SSH file channel only. A workbench also owns a renderer,
+	// extension host and file watcher, so construct it only on explicit open.
+	const connected = new Map();
 	const offline = new Set();
 	const replies = new Map();
 	function unread(host){
 		return [...replies.values()].filter(x=>x.entry.workspace.host===host).sort((a,b)=>b.time-a.time);
 	}
-	const resident = host => !offline.has(host) && [...pool].some(entry => entry.api && entry.workspace.host === host);
+	const resident = host => !offline.has(host) && (connected.has(host) || [...pool].some(entry => entry.api && entry.workspace.host === host));
 	function refreshDots() {
-		for (const entry of pool) entry.api?.syncResident();
+		current.api?.syncResident();
 	}
 	// Both chat panes can run in the same workspace. Count a shared session
 	// once, and keep the other pane's state when one finishes or disconnects.
@@ -106,7 +109,11 @@ function createPool(home) {
 					const info = await resolveInfo(w);
 					if (!allowed()) return;
 					const workspace = {host:w.host, root:typeof info === 'string' ? info : info.root};
-					return prepare(workspace, info, undefined, allowed, undefined, true);
+					if (!workspace.root) return;
+					connected.set(w.host,{workspace,requested:w,info,checked:Date.now()});
+					offline.delete(w.host);
+					refreshDots();
+					return info;
 				})();
 				warming.set(w.host, {requested:w, job});
 				try { await job; }
@@ -128,6 +135,7 @@ function createPool(home) {
 				old.frame.classList.remove('front');
 			}
 			current = entry;
+			refreshDots();
 			document.body.classList.toggle('workspaceAway', entry !== home);
 			for (const part of document.querySelectorAll('body > :is(nav,main,aside,#editorColumn,#chatDock,#split,dialog,#notice)')) {
 				part.inert = entry !== home;
@@ -153,14 +161,17 @@ function createPool(home) {
 		seen(id){if(replies.delete(id))refreshDots();},
 		keepAlive(ping) {
 			const seen = new Set(['Local', ...JSON.parse(localStorage.removedSSHHosts || '[]')]);
-			for (const item of [current, ...pool]) {
+			for (const item of [current, ...pool, ...connected.values()]) {
 				const {host} = item.workspace;
-				if (!item.api || seen.has(host)) continue;
+				if (seen.has(host) || (!item.api && connected.get(host)!==item)) continue;
 				seen.add(host);
 				if (item.pinging) continue;
 				item.pinging = true;
-				ping(item.workspace).then(()=>online(host)).catch(() => {
-					if (!pool.has(item)) return;
+				ping(item.workspace).then(()=>{
+					if(connected.get(host)===item)item.checked=Date.now();
+					online(host);
+				}).catch(() => {
+					if (!pool.has(item) && connected.get(host)!==item) return;
 					offline.add(host);
 					refreshDots();
 				})
@@ -168,6 +179,8 @@ function createPool(home) {
 			}
 		},
 		warming: w => {
+			const ready=connected.get(w.host);
+			if(ready&&Date.now()-ready.checked<90000&&!offline.has(w.host)&&(same(ready.requested,w)||same(ready.workspace,w)))return ready.info;
 			const item = warming.get(w.host);
 			return item && same(item.requested, w) ? item.job : null;
 		},
