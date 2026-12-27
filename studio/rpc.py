@@ -40,10 +40,15 @@ def codex_activity(item, status):
 	if kind == 'commandExecution':
 		event['command'] = (item.get('command') or event['label'])[:24000]
 		output=item.get('aggregatedOutput') or ''
+		if output and event['status']=='completed' and 'tokens truncated' not in output:
+			event['outputLines']=output.count('\n')+int(not output.endswith('\n'))
 		if len(output)>3200:event['output']=output[:1600]+'\n…\n'+output[-1600:]
 		event['cwd'] = str(item.get('cwd') or '')[:1024]
 		event['actions'] = [{k:a[k][:1024] for k in ('type','path','name','query') if isinstance(a.get(k),str)}
 							for a in (item.get('commandActions') or [])[:12] if isinstance(a,dict)]
+		for action,raw in zip(event['actions'],(a for a in (item.get('commandActions') or [])[:12] if isinstance(a,dict))):
+			for key in ('startLine','endLine','start_line','end_line','offset','limit'):
+				if type(raw.get(key)) is int:action[key]=raw[key]
 	if kind == 'fileChange':
 		patches=[]
 		budget=72000

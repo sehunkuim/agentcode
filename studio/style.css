@@ -2137,7 +2137,7 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents .events .eventTime,#agents .events .eventCount,#agents .events .eventTarget {font-size:inherit;color:inherit;font-weight:400}
 #agents .events button.eventTarget {color:var(--chat-link);font-weight:500;cursor:pointer}
 #agents .events button.eventTarget:is(:hover,:focus-visible){color:var(--studio-textLink-activeForeground,var(--chat-link));text-decoration:underline;text-underline-offset:2px}
-#agents .events button.eventTarget .eventLines {color:var(--muted-action);opacity:1}
+#agents .events .eventTarget .eventLines {color:var(--studio-descriptionForeground,var(--muted-action));opacity:.86;font-size:.9em;font-weight:400;margin-left:2px;font-variant-numeric:tabular-nums}
 #agents .events span.eventTarget.pythonFile{font-weight:400}
 #agents .events .eventError {color:var(--minus);white-space:nowrap}
 #agents .events>summary .eventError {order:6;margin-left:auto}

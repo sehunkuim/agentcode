@@ -23,3 +23,13 @@ assert.deepEqual(run('cat "../../other.py"'),[]);
 assert.deepEqual(activityLocation({kind:'read',path:'C:\\Work\\src\\x.py:10:3'}, {},'c:/work'),expected('src/x.py',10,0,3));
 assert.deepEqual(activityLocation({kind:'read',path:'file.py#L32-45'}, {},root),expected('file.py',32,45));
 console.log('PASS literal shell paths, grep lines, scopes, suffixes, quoted variables, workspace boundaries and Windows paths');
+
+assert.deepEqual(run('tail -n +21 demo.py | head -n 10'),[expected('demo.py',21,30)]);
+assert.deepEqual(run("awk 'NR>=12 && NR<=19' demo.py"),[expected('demo.py',12,19)]);
+assert.deepEqual(run('Get-Content demo.py | Select-Object -Skip 10 -First 7'),[expected('demo.py',11,17)]);
+assert.deepEqual(run('cat demo.py','one\ntwo\nthree'),[expected('demo.py',1,3)]);
+assert.deepEqual(run('head -n 100 demo.py','one\ntwo\n'),[expected('demo.py',1,2)]);
+assert.deepEqual(run('cat a.py; cat b.py','one\ntwo'),[expected('a.py'),expected('b.py')]);
+assert.deepEqual(run('cat a.py','old\n…\ntail'),[expected('a.py')]);
+assert.deepEqual(run('tail -n 5 demo.py','one\ntwo'),[expected('demo.py')]);
+console.log('PASS precise read ranges, single-file stdout, truncated and ambiguous reads');

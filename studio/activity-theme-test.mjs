@@ -12,7 +12,7 @@ const events=[
  {type:'commandExecution',command:'SITE='+root+'/'+site+'; sed -n "2100,2175p" "$SITE/'+suffix+'"'},
  {type:'commandExecution',command:'SITE='+root+'/'+site+'; grep -n -C 8 "self.page_size =" "${SITE}/'+suffix+'" | head -n 40',output:'2129-before\n2131:self.page_size = sizes\n2132-after'},
  {type:'commandExecution',command:'grep -n "size" "$ENV_ROOT/'+suffix+'"',output:'2131:self.page_size = sizes'},
- {type:'Read',path:root+'/'+file,start:28,end:29},
+ {type:'Read',path:root+'/'+file,offset:28,limit:2},
  {type:'Read',path:'/another/unrelated.py',start:3},
  {type:'commandExecution',command:'ssh beta "cat /sandbox/private.py"'}
 ].map((v,i)=>({id:'op'+i,cwd:root,status:'completed',...v}));
@@ -69,6 +69,8 @@ try{
  };
 
  await p.waitForFunction(()=>document.documentElement.style.colorScheme);
+ assert.equal(await rows.and(p.locator('[data-action="op0"]')).locator('.eventLines').innerText(),'#L2100-2175');
+ assert.equal(await rows.and(p.locator('[data-action="op3"]')).locator('.eventLines').innerText(),'#L28-29');
  await clickFile('op0',2100);
  await clickFile('op1',2131);
  await clickFile('op3',28);

@@ -515,12 +515,20 @@ def claude_action(block, actions, result=None):
 			return claude_agent_update(event,info.get('status') or 'completed',content)
 		event['status']='failed' if block.get('is_error') else 'completed'
 		if isinstance(content,str):
-			if event['type']=='Read':
+			if event['type']=='Read' and event['status']=='completed':
+				file=result.get('file') if isinstance(result,dict) else None
+				if isinstance(file,dict) and type(file.get('numLines')) is int and file['numLines']>0:
+					start=file.get('startLine') or event.get('start') or 1
+					if type(start) is int and start>0:
+						event.update(start=start,end=start+file['numLines']-1)
+						return event
 				numbers=re.findall(r'^\s*(\d+)(?:→|\t)',content,re.M)
 				if numbers:
 					event.update(start=int(numbers[0]),end=int(numbers[-1]))
 			if event['type'] in ('Bash','PowerShell','Grep','Glob') or block.get('is_error'):
 				event['output']=content[:3200]
+				if content and event['type'] in ('Bash','PowerShell'):
+					event['outputLines']=content.count('\n')+int(not content.endswith('\n'))
 		return event
 	data=block.get('input')
 	data=data if isinstance(data,dict) else {}
@@ -535,8 +543,10 @@ def claude_action(block, actions, result=None):
 			event[field]=data[field][:1800]
 	if name in ('Edit','MultiEdit','Write'):
 		edit_preview(event,data)
-	if name=='Read' and isinstance(data.get('offset'),int):
-		event['start']=max(1,data['offset'])
+	if name=='Read':
+		if type(data.get('offset')) is int:event['start']=max(1,data['offset'])
+		if type(data.get('limit')) is int and data['limit']>0:
+			event['end']=event.setdefault('start',1)+data['limit']-1
 	actions[uid]=event
 	if len(actions)>30:
 		victim=next((k for k,v in actions.items() if v['type']!='subagent' or v['status']!='inProgress'),next(iter(actions)))
@@ -737,7 +747,7 @@ def agy_action(step,actions):
 		limit=number('limit','linecount')
 		if start is not None:event['start']=max(1,start)
 		if end:event['end']=end
-		elif limit and start is not None:event['end']=event['start']+limit-1
+		elif limit and limit>0:event['end']=event.setdefault('start',1)+limit-1
 	elif name in ('list_dir','list_directory','list_files','ls','list_directory_contents'):
 		event['type']='LS'
 	elif name in ('replace_file_content','multi_replace_file_content','write_to_file','write_file','edit_file','apply_patch','replace','create_file','update_file'):
@@ -778,6 +788,8 @@ def agy_action(step,actions):
 			if lines:event.update(start=int(lines[0]),end=int(lines[-1]))
 		elif event['type'] in ('commandExecution','Grep','LS'):
 			event['output']=output[:3200]
+			if event['type']=='commandExecution':
+				event['outputLines']=output.count('\n')+int(not output.endswith('\n'))
 	exit_code=info.get('exit_code')
 	if type(exit_code) is int:
 		event['exit']=exit_code

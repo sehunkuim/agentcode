@@ -3,6 +3,30 @@ const base = path => path?.replaceAll('\\','/').replace(/\/$/,'').split('/').pop
 const words = text => (text.match(/(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/g)||[])
 	.map(word=>word.replace(/^(['"])([\s\S]*)\1$/,'$2').replaceAll('\\ ',' '));
 const shorten = value => String(value||'').split('\n')[0].slice(0,100);
+function readRange(a){
+	const number=v=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):0;
+	const offset=a.offset??a.input?.offset;
+	const count=number(a.numLines??a.lineCount??a.limit??a.input?.limit);
+	const start=number(a.start??a.startLine??a.start_line??a.StartLine??offset)||((count||offset===0)?1:0);
+	const end=number(a.end??a.endLine??a.end_line??a.EndLine)||(start&&count?start+count-1:0);
+	return start?{start,...(end>=start?{end}:{})}:{};
+}
+// Only a single, unfiltered file read has a one-to-one mapping between
+// stdout lines and source lines. Never use a cropped preview as the file size.
+function readOutput(step,a){
+	if(step.kind!=='read'||!step.path||a.status!=='completed'||a.exit||step.remoteHost)return;
+	const raw=step.raw||a.command||'';
+	if(!/^(?:\S*\/)?(?:cat|head|tail|sed|get-content)\s/i.test(raw)||/[|><;\n]/.test(raw))return;
+	if(!step.start&&!/^(?:\S*\/)?(?:cat|Get-Content)\s+(?:--\s+)?(?:"[^"]+"|'[^']+'|[^\s-]\S*)$/i.test(raw))return;
+	if(/^sed\s/.test(raw)&&!/\s-n\b/.test(raw))return;
+	const out=a.output;
+	if(typeof out==='string'&&(/(?:output truncated|tokens truncated|lines omitted)/i.test(out)||!a.outputLines&&out.includes('\n…\n')))return;
+	const lines=a.outputLines??(typeof out==='string'&&out.length>0&&out.length<3200?
+		(out.match(/\n/g)||[]).length+(out.endsWith('\n')?0:1):0);
+	if(!Number.isSafeInteger(lines)||lines<=0)return;
+	step.start||=1;
+	step.end=Math.min(step.end||Infinity,step.start+lines-1);
+}
 function shell(command, event){
 	let line=command.trim();
 	const wrapper=line.match(/^(?:\S*\/)?(?:bash|sh|zsh|dash)\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/i);
@@ -23,7 +47,12 @@ function shell(command, event){
 	const file=(path,start,end)=>({kind:'read',path,cwd,start,end});
 	const patch=line.match(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/m);
 	if(cmd==='apply_patch'&&patch)return {kind:'edit',path:patch[1],cwd};
-	// Never label a compound or redirected command as a simple read.
+	const slice=line.match(/^tail\s+-n\s*\+(\d+)\s+(.+?)\s*\|\s*head\s+-(?:n\s*)?(\d+)$/);
+	if(slice&&words(slice[2]).length===1&&+slice[1]&&+slice[3])return file(words(slice[2])[0],+slice[1],+slice[1]+Number(slice[3])-1);
+	const ps=line.match(/^Get-Content\s+(?:(?:-Path|-LiteralPath)\s+)?("[^"]+"|'[^']+'|[^\s|]+)\s*(?:\|\s*Select-Object\s+(?:-Skip\s+(\d+)\s+)?-First|-(?:First|TotalCount|Head))\s+(\d+)$/i);
+	if(ps&&+ps[3])return file(words(ps[1])[0],Number(ps[2]||0)+1,Number(ps[2]||0)+Number(ps[3]));
+	const awk=line.match(/^awk\s+['"]\s*(?:N|FN)R\s*>=\s*(\d+)\s*&&\s*(?:N|FN)R\s*<=\s*(\d+)\s*['"]\s+(.+)$/);
+	if(awk&&words(awk[3]).length===1)return file(words(awk[3])[0],+awk[1],+awk[2]);
 	if(/&&|\|\||[;\n]|\$\(/.test(line))return run;
 	const numbered=line.match(/^(?:nl(?: -ba)?|cat(?: -n)?)\s+("[^"]+"|'[^']+'|[^\s|]+)\s*\|\s*sed -n ['"]?(\d+),(\d+)p['"]?$/);
 	if(numbered)return file(words(numbered[1])[0],Number(numbered[2]),Number(numbered[3]));
@@ -42,7 +71,9 @@ function shell(command, event){
 	if(['cat','bat','less','more','nl','head','tail','get-content'].includes(cmd)&&plain.length){
 		const path=plain.at(-1);
 		if(!/^\d+$/.test(path)){
-			const count=cmd==='head'?Number(line.match(/\s-(?:n\s*)?(\d+)\b/)?.[1]||10):0;
+			const from=cmd==='tail'&&line.match(/\s(?:-n\s*|--lines=)\+(\d+)\b/);
+			if(from)return file(path,+from[1]);
+			const count=cmd==='head'&&!args.some(x=>/^(?:-c|--bytes|--lines=-|-n-)/.test(x))?Number(line.match(/\s(?:-(?:n\s*)?|--lines=)(\d+)\b/)?.[1]||10):0;
 			return file(path,count?1:undefined,count||undefined);
 		}
 	}
@@ -60,13 +91,13 @@ function shell(command, event){
 export function describe(a) {
 	const name=a.type||a.label;
 	const path=a.file_path||a.notebook_path||a.path;
-	if(name==='Read')return {kind:'read',path,cwd:a.cwd,start:a.start,end:a.end};
+	if(name==='Read')return {kind:'read',path,cwd:a.cwd,...readRange(a)};
 	if(['Write','Edit','MultiEdit','NotebookEdit','fileChange'].includes(name))
 		return {kind:'edit',path:path||a.files?.[0],cwd:a.cwd,start:a.start,end:a.end,more:(a.files?.length||0)-1};
 	if(['Glob','Grep','webSearch','WebSearch'].includes(name))return {kind:'search',target:a.pattern||(!path&&a.label),path,cwd:a.cwd};
 	if(name==='LS')return {kind:'list',path,cwd:a.cwd};
 	if(!a.command&&/^(run_command|run command)$/.test(a.label||name))return {kind:'run'};
-	if(/^(read|view) file$/.test(name))return {kind:'read',path};
+	if(/^(read|view)[_ ]file(?:_range)?$/i.test(name))return {kind:'read',path,cwd:a.cwd,...readRange(a)};
 	if(/^(write to file|replace file content|multi replace file content|edit file)$/.test(name))return {kind:'edit',path};
 	if(a.command||name==='commandExecution'||name==='Bash'||name==='PowerShell'){
 		const result=shell(a.command||(name==='commandExecution'?a.label:'')||'',a);
@@ -313,6 +344,9 @@ function shellSteps(a,stdin){
 			query??=rest.shift();
 			if(query){add({kind:'search',target:query,path:rest[0],more:rest.length-1});addRedirects();return;}
 		}
+		if(!compound&&['head','tail'].includes(cmd)&&argv.length===3&&argv[1]==='-n'&&/^\d+$/.test(argv[2])){
+			add(shell(cmd+' -n '+argv[2]+' '+JSON.stringify(argv[0]),{cwd}));return;
+		}
 		if(!compound&&['cat','bat','nl','less','more'].includes(cmd)&&args.length){
 			for(const path of args)add({kind:'read',path});
 			return;
@@ -350,13 +384,13 @@ function splitFileActions(actions){
 	});
 }
 function commandSteps(a){
-	if(!['commandExecution','Bash'].includes(a.type))return [];
+	if(!['commandExecution','Bash','PowerShell'].includes(a.type))return [];
 	const parsed=a.command?shellSteps(a):[];
 	if(parsed.some(step=>step.kind!=='run'||step.remoteHost)||failedAction(a))return parsed;
 	// Prefer explicit read/search metadata when shell syntax is opaque.
 	const reported=[];
 	for(const item of Array.isArray(a.actions)?a.actions:[]){
-		if(item.type==='read'&&item.path)reported.push({kind:'read',path:item.path,cwd:a.cwd});
+		if(item.type==='read'&&item.path)reported.push({kind:'read',path:item.path,cwd:a.cwd,...readRange(item)});
 		else if(item.type==='listFiles'&&item.path)reported.push({kind:'list',path:item.path,cwd:a.cwd});
 		else if(item.type==='search'&&item.query)reported.push({kind:'search',path:item.path,target:item.query,cwd:a.cwd});
 		else return parsed;
@@ -397,7 +431,9 @@ export function expandActions(actions,changes,root){
 					(!step.path||base(item.path)===base(step.path)));
 				if(reported?.length===1&&(!step.path||step.path.startsWith('$')||!multi&&step.kind==='read'))
 					step.path=reported[0].path;
+				if(step.kind==='read'&&reported?.length===1&&!step.start)Object.assign(step,readRange(reported[0]));
 			}
+			if(!multi)readOutput(step,a);
 			const event=multi?{...a,id:a.id+':'+index,command:step.raw===a.command?undefined:step.raw,output:last?a.output:null,
 				exit:last?a.exit:null,fullCommand:last?a.command:null}:a;
 			rows.push({event,step});
@@ -681,7 +717,11 @@ export function timeline(t,wrap,old,working,ui){
 		const display=el('span',shorten(label),target);
 		display.title=path||step.target||label;
 		const start=location?.start||step.start,end=location?.end||step.end;
-		if(start)el('span','#L'+start+(end>start?'-'+end:''),target).className='eventLines';
+		if(start){
+			const range=el('span','#L'+start+(end>start?'-'+end:''),target);
+			range.className='eventLines';
+			range.title=end>start?start+'–'+end+'행 · '+(end-start+1)+'줄':start+'행';
+		}
 		if(step.remoteHost){
 			const host=el('span','SSH · '+step.remoteHost,summary);
 			host.className='eventCwd';host.title=[step.remoteHost,step.cwd,path].filter(Boolean).join(' / ');
@@ -694,7 +734,7 @@ export function timeline(t,wrap,old,working,ui){
 		if(step.more>0)el('span','+'+step.more,target);
 		if(location){
 			target.type='button';
-			target.title=(location.outside?'다른 폴더에서 열기 · ':location.lookup?'작업 폴더에서 찾기 · ':'열기 · ')+location.file+(start?':'+start:'');
+			target.title=(location.outside?'다른 폴더에서 열기 · ':location.lookup?'작업 폴더에서 찾기 · ':'열기 · ')+location.file+(start?':'+start+(end>start?'-'+end:''):'');
 			display.removeAttribute('title');
 			target.setAttribute('aria-label',target.title);
 			target.onclick=e=>{
