@@ -31,7 +31,7 @@ function bridge(host){
  // A channel is disposable, the owner of the running turn is not. Only the
  // first connection carries the prompt. A retry can only attach by capability.
  const proc=Object.assign(new AgentEvents(),{stdin:new AgentPipe(),stdout:new AgentPipe(),stderr:new AgentPipe(),exitCode:null});
- const key=randomBytes(32).toString('hex');
+ let key=randomBytes(32).toString('hex');
  const pack=code=>deflateSync(code).toString('base64');
  const relay=pack(fs.readFileSync(path.join(import.meta.dirname,'agent-lease.py')));
  const command='exec python3 -u -c "import sys,base64,zlib;exec(zlib.decompress(base64.b64decode(sys.stdin.buffer.readline())))"';
@@ -39,6 +39,7 @@ function bridge(host){
   '-o','ServerAliveInterval=10','-o','ServerAliveCountMax=3'];
  let channel,heartbeat,retry,expiry,active=false,connected=false,persistent=false,generation=0,after=0,control=0,attempt=0;
  const controls=new Map();
+ let syncControl=false;
  function finish(code){
   if(proc.exitCode!==null)return;
   proc.exitCode=code;
@@ -59,7 +60,7 @@ function bridge(host){
   finish(255);
  };
  function attach(request){
-  const header={key,generation:++generation,after,persistent};
+  const header={key,generation:++generation,after,persistent,durable:!!proc.durable};
   if(generation===1){
    // Only ship the catalog adapter for an explicit manager request. Never
    // accept adapter code or an executable path from the browser.
@@ -90,9 +91,16 @@ function bridge(host){
    if(line==='R'){
     ssh.trackSsh?.('chat');
     connected=true;attempt=0;clearTimeout(expiry);
-    for(const msg of controls.values())send(msg);
+    if(!syncControl)for(const msg of controls.values())send(msg);
     if(generation>1)proc.emit('recovering',false);
+   }else if(connected&&line.startsWith('B')&&proc.durable){
+    const marker=line.indexOf(' '),offset=Number(line.slice(1,marker));
+    if(offset!==after)return finish(255);
+    const chunk=Buffer.from(line.slice(marker+1),'base64');
+    after+=chunk.length;
+    proc.stdout.write(chunk);
    }else if(line==='G'){
+    proc.missing=true;
     finish(255); // no owner remains, never create a second turn
    }else if(connected&&line.startsWith('O')){
     const marker=line.indexOf(' '),n=Number(line.slice(1,marker));
@@ -103,6 +111,13 @@ function bridge(host){
     if(after-ack>=24){ack=after;send(['ack',after]);}
    }else if(connected&&line.startsWith('I')){
     const upto=Number(line.slice(1));
+    if(syncControl&&Number.isSafeInteger(upto)){
+     syncControl=false;
+     const queued=[...controls.values()];
+     controls.clear();control=upto;
+     for(const msg of queued){msg[1]=++control;controls.set(control,msg);send(msg)}
+    }
+    if(proc.durable&&Number.isSafeInteger(upto))control=Math.max(control,upto);
     for(const n of controls.keys())if(n<=upto)controls.delete(n);
    }else if(connected&&/^X-?\d+$/.test(line)){
     send(['done']);
@@ -116,11 +131,11 @@ function bridge(host){
    clearInterval(heartbeat);
    if(!persistent||(!connected&&generation===1&&code!==255&&code!==null))return finish(code||255);
    if(connected||generation===1){
-    expiry=setTimeout(()=>finish(255),180000);
+    expiry=setTimeout(()=>finish(255),proc.durable?86400000:180000);
     proc.emit('recovering',true);
    }
    connected=false;
-   const delay=[500,1000,2000,5000,10000][Math.min(4,attempt++)];
+   const delay=[500,1000,2000,5000,10000,30000,60000][Math.min(proc.durable?6:4,attempt++)];
    retry=setTimeout(()=>attach(),delay);
   });
   ssh.stdin.write(relay+'\n'+JSON.stringify(header)+'\n');
@@ -130,12 +145,16 @@ function bridge(host){
   if(!active){
    const cfg=JSON.parse(text);
    active=true;persistent=!cfg.query&&!cfg.login&&!cfg.interactiveLogin;
+   if(proc.durable){
+    key=proc.durable.key;
+    if(proc.durable.resume){generation=Date.now();syncControl=true;expiry=setTimeout(()=>finish(255),86400000)}
+   }
    attach(text.trimEnd());
    return;
   }
   const msg=['input',++control,text];
   controls.set(control,msg);
-  if(connected)channel.stdin.write(JSON.stringify(msg)+'\n');
+  if(connected&&!syncControl)channel.stdin.write(JSON.stringify(msg)+'\n');
  });
  return proc;
 }
@@ -439,15 +458,20 @@ function run(s,r){
   keepFrom--;
  }
  for(const discarded of s.turns.splice(0,keepFrom))reviews.detach(discarded);
+ const ticket=!login&&s.host!=='Local'?saveTicket(s):undefined;
+ watchTurn(s,t,cfg,login,checkpoint,ticket);
+}
+function watchTurn(s,t,cfg,login,checkpoint,ticket){
  const versions=new Map();
  const proc=bridge(s.host);
+ if(ticket)proc.durable=ticket;
  s.proc=proc;s.running=true;broadcast(s);
  let timer,diagnostic='';
  proc.on('recovering',value=>{if(s.proc===proc){s.recovering=value;broadcast(s)}});
  proc.on('error',()=>{t.error='Could not start agent bridge'});
  proc.stdin.on('error',()=>{});
  proc.stderr.on('data',b=>{diagnostic=(diagnostic+b).slice(-3500)});
- proc.stdin.write(JSON.stringify({...cfg,...routing(s),root:s.root,login})+'\n');
+ proc.stdin.write(ticket?.resume?'{}\n':JSON.stringify({...cfg,...routing(s),root:s.root,login})+'\n');
  readline.createInterface({input:proc.stdout}).on('line',line=>{
   try{
    const event=JSON.parse(line);
@@ -498,6 +522,12 @@ function run(s,r){
   }catch{}
  });
  proc.on('close',code=>{
+  if(ticket){
+   if(code!==255||proc.missing)discardTicket(s.id);
+   else t.warning='SSH 연결을 복구하지 못했습니다. 서비스 재시작 시 같은 작업을 조회합니다.';
+   if(code===124)t.error='서버의 오프라인 작업 유지 시간(24시간)이 지났습니다.';
+   if(code===122)t.error='서버 작업 기록이 128 MiB 한도에 도달했습니다.';
+  }
   clearTimeout(timer);s.proc=null;s.running=false;delete s.recovering;t.finishedAt=Date.now();delete t.approvals;
   if(login){
    delete t.link;
@@ -621,6 +651,50 @@ const secureService=process.argv.includes('--ssh-service');
 const upgrade=secureService||process.argv.includes('--upgrade-hosts');
 const addonsOnly=process.argv.includes('--addon-bridge');
 const port=addonsOnly?4191:secureService?4187:upgrade?4183:legacyPid&&authOnly?4181:legacyPid?4180:authOnly?4179:process.env.AGENTCODE_PROFILE_PORT==='4177'?4177:4174;
+// Each service owns its own recovery tickets. Never expose a capability in
+// a WebSocket response, send it as an SSH argument, or resubmit an old prompt.
+const tickets=port&&!authOnly&&!addonsOnly&&process.env.LOCALAPPDATA?
+ path.join(process.env.LOCALAPPDATA,'agentcode','ssh-turns',String(port)):null;
+function discardTicket(id){
+ if(tickets&&uuid.test(id))try{fs.unlinkSync(path.join(tickets,id+'.json'))}catch{}
+}
+function saveTicket(s){
+ if(!tickets)return;
+ const key=randomBytes(32).toString('hex');
+ const file=path.join(tickets,s.id+'.json');
+ const tmp=file+'.tmp';
+ try{
+  fs.mkdirSync(tickets,{recursive:true,mode:0o700});
+  const history={...meta(s),turns:s.turns.filter(t=>!t.login)};
+  fs.writeFileSync(tmp,JSON.stringify({key,history},stripSnapshot),{mode:0o600});
+  fs.renameSync(tmp,file);
+  return {key};
+ }catch{
+  try{fs.unlinkSync(tmp)}catch{}
+  throw Error('SSH 작업 복구 정보를 저장할 수 없습니다. 로컬 저장 폴더를 확인하세요.');
+ }
+}
+const recoveries=new Map();
+if(tickets&&fs.existsSync(tickets)){
+ for(const name of fs.readdirSync(tickets)){
+  if(!name.endsWith('.json')||!uuid.test(name.slice(0,-5)))continue;
+  try{
+   const file=path.join(tickets,name);
+   const {key,history:s}=JSON.parse(fs.readFileSync(file,'utf8'));
+   if(!/^[a-f0-9]{64}$/.test(key)||s.id+'.json'!==name||!provider.includes(s.agent)||!s.turns?.length||
+      s.host==='Local'||!knownHost(s.host)||sessions.has(s.id))continue;
+   s.running=true;s.recovering=true;
+   recoveries.set(s.id,{key,resume:true});
+   sessions.set(s.id,s);
+  }catch{}
+ }
+}
+function recover(s){
+ const ticket=recoveries.get(s.id);
+ if(!ticket)return;
+ recoveries.delete(s.id);
+ watchTurn(s,s.turns.at(-1),null,false,null,ticket);
+}
 const hub=new WebSocketServer({...(upgrade?{noServer:true}:{host:'127.0.0.1',port}),maxPayload:600000,verifyClient:({origin,req})=>
  ['http://localhost:4173','http://127.0.0.1:4173'].includes(origin)&&req.headers.host==='127.0.0.1:'+port
 });
@@ -686,7 +760,7 @@ hub.on('connection',(ws,req)=>{
     const generation=readGeneration;
     const imported=()=>[...sessions.values()].find(s=>matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&s.ref===r.ref);
     const previous=r.op==='read'&&imported();
-    if(previous&&r.agent==='agy')return send({selected:previous.id,historyRequest:r.historyRequest});
+    if(previous&&(previous.running||r.agent==='agy'))return send({selected:previous.id,historyRequest:r.historyRequest});
     const priorTurns=previous?.turns, lastTurn=priorTurns?.at(-1), wasRunning=previous?.running;
     query(r).then(result=>{
      if(result.transcript){
@@ -722,6 +796,7 @@ hub.on('connection',(ws,req)=>{
    if(r.op==='list')return send({queueVersion:1,profiles:true,list:[...sessions.values()].filter(s=>matches(s,r)).map(meta).sort((a,b)=>b.time-a.time)});
    let s=sessions.get(r.id);
    if(s&&!matches(s,r))throw Error('Different account or bot');
+   if(s&&r.op==='get'&&!r.observeOnly)recover(s);
    if(isQueue)return queueRequest(ws,s,r);
    if(r.op==='decision'&&s?.proc&&ws.selected===s.id){
     s.proc.stdin.write(JSON.stringify({id:r.requestId,decision:r.decision})+'\n');return

@@ -47,6 +47,8 @@ node.exe browser-preview-test.mjs
 node.exe ssh-workbench-test.mjs
 ```
 
+For an opt-in recovery test, run `node ssh-durable-test.mjs HOST` in `studio` with a trusted Linux SSH alias and noninteractive access. It runs a synthetic adapter, kills isolated test services, checks PID continuity and offline replay, then tests stopping after reconnect. The test writes small journals under the remote user's `~/.agcode/runs`.
+
 ## Desktop build
 
 The following command writes the application under `%LOCALAPPDATA%\Programs\agentcode` and creates shortcuts. It requires WebView2 Runtime, the Windows .NET Framework 4.x compiler, and the Node.js ZIP described above. Run it in a clean test profile to avoid replacing files belonging to another installation.

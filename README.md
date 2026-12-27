@@ -52,6 +52,12 @@ Code - OSS 편집기 옆에서 Codex, Claude Code, Antigravity CLI를 실행합�
 
 Codex와 Claude Code는 CLI에서 마켓 목록을 조회합니다. Antigravity는 로컬 마켓 캐시를 우선 사용하고, 캐시가 없으면 [공식 마켓](https://antigravity.google/docs/marketplace/?tab=cli)의 공개 목록을 요청합니다. 오프라인에서는 일부 예시만 표시될 수 있습니다. MCP 추천 주소는 [Microsoft Learn](https://learn.microsoft.com/training/support/mcp), [Context7](https://context7.com/docs/resources/all-clients), [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/), [Linear](https://linear.app/docs/mcp), [Notion](https://developers.notion.com/guides/mcp/get-started-with-mcp)의 연결 안내를 따릅니다.
 
+## SSH 작업 이어보기
+
+Linux 서버에서 이미 시작한 에이전트 작업은 PC를 종료해도 마지막 연결 후 최대 24시간 실행됩니다. 같은 Windows 계정으로 같은 대화를 열면 진행 중인 작업이나 완료된 출력을 불러옵니다. 서버에 상시 데몬이나 별도 TCP 포트를 만들지 않습니다. 전송 대기 중인 메시지와 로그인은 대상에서 제외됩니다. 승인 대기, 서버 재시작, 로그아웃 시 프로세스를 종료하는 서버 정책에 따라 작업이 멈출 수 있습니다.
+
+서버의 개인 폴더 `~/.agcode/runs`에 CLI 출력과 종료 상태가 남습니다. 출력에 코드와 민감한 정보가 포함될 수 있습니다. 작업당 출력이 128 MiB를 넘으면 중단됩니다. 다음 작업을 시작할 때 7일이 지난 완료 기록과 최신순 누적 512 MiB를 초과한 완료 기록을 삭제합니다. Windows의 `%LOCALAPPDATA%\agentcode\ssh-turns`에는 복구 키와 대화가 저장됩니다. 이 폴더를 공유하지 마세요.
+
 ## SSH 웹 서버 열기
 
 1. 터미널 옆 **Ports** 탭에서 **Forward a Port**를 누르고 원격 포트 번호(예: **8080**)를 입력합니다.

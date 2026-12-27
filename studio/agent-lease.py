@@ -184,13 +184,235 @@ def supervise(listener, header):
         shutdown(child)
 
 
+# Normal chat turns use a private per-user disk journal. No listening TCP
+# port, system service, shell profile modification or always-on worker.
+OFFLINE = 24 * 3600
+RETENTION = 7 * 86400
+LIMIT = 128 * 1024 * 1024
+
+
+def run_store():
+    import stat
+    path = os.path.expanduser('~')
+    for part in ('.agcode', 'runs'):
+        path = os.path.join(path, part)
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise PermissionError('Unsafe AgentCode folder')
+    if st.st_mode & 0o077:
+        raise PermissionError('AgentCode runs must be private')
+    return path
+
+
+def prune(path):
+    import re
+    done = []
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if not re.fullmatch('[0-9a-f]{64}[.]exit', entry.name):
+                continue
+            try:
+                done.append((entry.stat(follow_symlinks=False).st_mtime, entry.path[:-5]))
+            except OSError:
+                pass
+    used = 0
+    for stamp, base in sorted(done, reverse=True):
+        try:
+            if os.path.exists(base+'.log'):
+                used += os.stat(base+'.log').st_size
+            if time.time()-stamp > RETENTION or used > 512*1024*1024:
+                for suffix in ('.log', '.exit'):
+                    try:
+                        os.unlink(base+suffix)
+                    except FileNotFoundError:
+                        pass
+        except OSError:
+            pass
+    # A host reboot may leave an incomplete journal. A live writer holds
+    # an exclusive lock even if the agent hasn't printed anything for days.
+    import fcntl
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if not re.fullmatch('[0-9a-f]{64}[.]log', entry.name):
+                continue
+            try:
+                if time.time()-entry.stat(follow_symlinks=False).st_mtime > RETENTION and not os.path.exists(entry.path[:-4]+'.exit'):
+                    with open(entry.path,'rb') as f:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        os.unlink(entry.path)
+            except OSError:
+                pass
+
+
+def packet(offset, data):
+    return b'B%d ' % offset + base64.b64encode(data) + b'\n'
+
+
+def durable_owner(listener, header, base, log, mask):
+    # The owner is the only writer. The adapter and prompt never go into
+    # the journal. Readers replay from a byte offset, including partial lines.
+    os.umask(mask)
+    child = subprocess.Popen([sys.executable, '-u', '-c', BOOT], start_new_session=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    os.umask(0o077)
+    code = 125
+    try:
+        os.set_blocking(child.stdin.fileno(), False)
+        pending = bytearray((header.pop('adapter')+'\n'+header.pop('request')+'\n').encode())
+        deadline = time.monotonic()+OFFLINE
+        stopping = None
+        peer = None
+        cursor = total = generation = control = 0
+        line, outgoing = bytearray(), bytearray()
+        while True:
+            now = time.monotonic()
+            if now >= deadline or stopping and now >= stopping:
+                code = 124
+                break
+            if peer and cursor < total and len(outgoing) < 131072:
+                data = os.pread(log.fileno(), min(65536,total-cursor), cursor)
+                outgoing.extend(packet(cursor, data))
+                cursor += len(data)
+            ready, writable, _ = select.select(
+                [listener,child.stdout]+([peer] if peer else []),
+                ([peer] if peer and outgoing else [])+([child.stdin] if pending else []),
+                [], min(30, max(0, (stopping or deadline)-now)))
+            if listener in ready:
+                sock, _ = listener.accept()
+                try:
+                    sock.settimeout(1)
+                    if not same_user(sock):
+                        continue
+                    with sock.makefile('rb') as stream:
+                        auth = json.loads(stream.readline(512))
+                    if not hmac.compare_digest(auth['key'], header['key']) or auth['generation'] <= generation:
+                        continue
+                    if not 0 <= auth['after'] <= total:
+                        continue
+                    if peer:
+                        peer.close()
+                    peer = sock
+                    peer.setblocking(False)
+                    generation, cursor = auth['generation'], auth['after']
+                    line.clear()
+                    outgoing[:] = b'R\nI%d\n' % control
+                    deadline = time.monotonic()+OFFLINE
+                except (OSError,ValueError,KeyError,TypeError):
+                    pass
+                finally:
+                    if sock is not peer:
+                        sock.close()
+            if peer in writable:
+                try:
+                    del outgoing[:peer.send(outgoing)]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    peer.close()
+                    peer = None
+            if peer in ready:
+                try:
+                    data = peer.recv(65536)
+                except OSError:
+                    data = b''
+                if not data:
+                    peer.close()
+                    peer = None
+                else:
+                    deadline = time.monotonic()+OFFLINE
+                    line.extend(data)
+                    while b'\n' in line:
+                        raw, _, line = line.partition(b'\n')
+                        cmd = json.loads(raw)
+                        if cmd[0]=='ack':
+                            outgoing.extend(b'P\n')
+                        elif cmd[0]=='input':
+                            if cmd[1]==control+1:
+                                control += 1
+                                pending.extend(cmd[2].encode())
+                                if cmd[2]=='stop\n':
+                                    stopping = time.monotonic()+5
+                            outgoing.extend(b'I%d\n' % control)
+                    if len(line)+len(outgoing)+len(pending)>BACKLOG:
+                        break
+            if child.stdin in writable:
+                try:
+                    del pending[:os.write(child.stdin.fileno(),pending)]
+                except BlockingIOError:
+                    pass
+                except BrokenPipeError:
+                    pending.clear()
+            if child.stdout in ready:
+                data = os.read(child.stdout.fileno(),65536)
+                if not data:
+                    code = child.wait(timeout=5)
+                    break
+                if total+len(data)>LIMIT:
+                    code = 122
+                    break
+                if log.write(data)!=len(data):
+                    break
+                total += len(data)
+    finally:
+        shutdown(child)
+        result = b'X%d\n' % code
+        with open(base+'.exit','xb') as f:
+            f.write(result)
+        listener.close()
+        if peer:
+            try:
+                peer.settimeout(5)
+                peer.sendall(outgoing)
+                while cursor<total:
+                    data=os.pread(log.fileno(),min(65536,total-cursor),cursor)
+                    peer.sendall(packet(cursor,data))
+                    cursor+=len(data)
+                peer.sendall(result)
+            except OSError:
+                pass
+            peer.close()
+
+
+def replay(base, offset):
+    try:
+        with open(base+'.exit','rb') as f:
+            result=f.read(32)
+        with open(base+'.log','rb') as log:
+            log.seek(offset)
+            sys.stdout.buffer.write(b'R\n')
+            while True:
+                data=log.read(65536)
+                if not data:
+                    break
+                sys.stdout.buffer.write(packet(offset,data))
+                offset+=len(data)
+            sys.stdout.buffer.write(result)
+            sys.stdout.buffer.flush()
+    except FileNotFoundError:
+        print('G',flush=True)
+
+
 def main():
     header = json.loads(sys.stdin.buffer.readline())
     key = header['key']
     # Linux abstract socket names disappear when the owner dies. The random
     # capability itself is never in ssh argv, /proc/net/unix, or a disk file.
     address = '\x00agentcode.turn.' + hashlib.sha256(key.encode()).hexdigest()
+    durable = header.get('durable') and header['persistent']
+    if durable:
+        mask = os.umask(0o077)
+        store = run_store()
+        base = os.path.join(store, hashlib.sha256(('log:'+key).encode()).hexdigest())
     if header['generation'] == 1:
+        if durable:
+            prune(store)
+            import fcntl
+            log = open(base+'.log','x+b',buffering=0)
+            fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(address)
         listener.listen(2)
@@ -200,7 +422,10 @@ def main():
                 with open(os.devnull, 'r+b') as null:
                     for fd in range(3):
                         os.dup2(null.fileno(), fd)
-                supervise(listener, header)
+                if durable:
+                    durable_owner(listener, header, base, log, mask)
+                else:
+                    supervise(listener, header)
             finally:
                 os._exit(0)
         listener.close()
@@ -208,6 +433,8 @@ def main():
         try:
             relay.connect(address)
         except OSError:
+            if durable:
+                return replay(base,header['after'])
             print('G', flush=True)
             return
         if not same_user(relay):
