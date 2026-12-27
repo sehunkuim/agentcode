@@ -31,6 +31,10 @@ node.exe --test ports-test.mjs
 node.exe session-switch-test.mjs
 node.exe session-switch-test.mjs --legacy
 node.exe agy-add-account-test.mjs
+python.exe -B addons-test.py
+node.exe addons-ui-test.mjs
+node.exe chat-layout-restore-test.mjs
+node.exe split-resize-test.mjs --ssh
 node.exe ports-ui-test.mjs
 node.exe browser-preview-test.mjs
 node.exe ssh-workbench-test.mjs

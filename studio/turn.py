@@ -331,7 +331,7 @@ def installed(agent, exe, profile_home=None):
 			plugins={p['name']:p.get('enabled',True) for p in json.loads(raw) if isinstance(p,dict) and 'name' in p}
 		except (ValueError,OSError,subprocess.SubprocessError):
 			pass
-		for file in [home/'.gemini/antigravity/mcp_config.json',home/'.gemini/antigravity-cli/mcp_config.json']:
+		for file in [home/'.gemini/antigravity/mcp_config.json',home/'.gemini/antigravity-cli/mcp_config.json',home/'.gemini/config/mcp_config.json']:
 			servers.update(config(file).get('mcpServers',{}))
 	return dict(mcp=[dict(name=k,enabled=not v.get('disabled',False)) for k,v in servers.items() if isinstance(v,dict)],
 				plugins=[dict(name=k,enabled=bool(v)) for k,v in plugins.items()],
@@ -1103,6 +1103,10 @@ def main():
 		args[-1:]=['-c','thread_unload_delay_secs=0','app-server']
 	configure_profile(request)
 	os.chdir(request['root'])
+	if request.get('query')=='addons':
+		import runpy
+		module=globals().get('_addon_module') or runpy.run_path(str(Path(__file__).with_name('addons.py')))
+		return emit(addons=module['addon_request'](request,request.get('agyPrefix',args[0])))
 	if request.get('agent')=='claude' and request.get('query') in ('threads','read'):
 		try:
 			emit(**claude_history(request))

@@ -61,7 +61,12 @@ function bridge(host){
  function attach(request){
   const header={key,generation:++generation,after,persistent};
   if(generation===1){
-   header.adapter=pack(fs.readFileSync(path.join(import.meta.dirname,'rpc.py'),'utf8')+'\n'+fs.readFileSync(script,'utf8'));
+   // Only ship the catalog adapter for an explicit manager request. Never
+   // accept adapter code or an executable path from the browser.
+   const moduleName=JSON.parse(request).query==='addons'?'addons.py':'rpc.py';
+   const code=fs.readFileSync(path.join(import.meta.dirname,moduleName),'utf8');
+   const init=moduleName==='addons.py'?'_addon_module={"__name__":"agentcode_addons"}\nexec('+JSON.stringify(code)+',_addon_module)':code;
+   header.adapter=pack(init+'\n'+fs.readFileSync(script,'utf8'));
    header.request=request;
   }
   const ssh=channel=spawnSsh(host,[...options,host,"bash -lc '"+command+"'"],{windowsHide:true});
@@ -145,17 +150,25 @@ async function query(r){
  const cached=catalogCache.get(key);
  if(r.op==='catalog'&&!r.reload&&cached?.until>Date.now())return cached.data;
  const cfg=invocation(r,'',[],false);
+ if(r.op==='addons'){
+  const addon=r.addon;
+  if(!addon||!['mcp','plugins'].includes(addon.kind)||
+    !['list',addon.kind==='plugins'?'install':'add'].includes(addon.action)||
+    JSON.stringify(addon).length>16384)throw Error('올바른 등록 정보를 입력하세요.');
+  cfg.addon=addon;
+  if(addon.action!=='list')catalogCache.delete(key);
+ }
  const proc=bridge(r.host);
  const data=await new Promise((resolve,reject)=>{
   let result,warning;
   const history=r.op==='read'||r.op==='threads'||r.op==='files'&&!!r.ref;
-  const timer=setTimeout(()=>{warning='History request timed out';proc.kill()},history?60000:25000);
+  const timer=setTimeout(()=>{warning='History request timed out';proc.kill()},r.op==='addons'?88000:history?60000:25000);
   proc.on('error',reject);proc.stderr.resume();proc.stdin.on('error',()=>{});
   proc.stdin.end(JSON.stringify({...cfg,...routing(r),ref:r.ref,root:r.root,query:r.op})+'\n');
   readline.createInterface({input:proc.stdout}).on('line',line=>{
    try{
     const obj=JSON.parse(line);
-    if(obj.catalog||obj.threads||obj.files||obj.transcript)result=obj;
+    if(obj.catalog||obj.addons||obj.threads||obj.files||obj.transcript)result=obj;
     if(history && (obj.warning||obj.data?.type==='error'))warning=String(obj.warning||obj.data.message).slice(0,400);
    }catch{}
   });
@@ -603,7 +616,8 @@ const authOnly=process.argv.includes('--auth-bridge');
 const legacyPid=Number(process.env.AGENTCODE_AGY_UPGRADE_PID);
 const secureService=process.argv.includes('--ssh-service');
 const upgrade=secureService||process.argv.includes('--upgrade-hosts');
-const port=secureService?4187:upgrade?4183:legacyPid&&authOnly?4181:legacyPid?4180:authOnly?4179:process.env.AGENTCODE_PROFILE_PORT==='4177'?4177:4174;
+const addonsOnly=process.argv.includes('--addon-bridge');
+const port=addonsOnly?4191:secureService?4187:upgrade?4183:legacyPid&&authOnly?4181:legacyPid?4180:authOnly?4179:process.env.AGENTCODE_PROFILE_PORT==='4177'?4177:4174;
 const hub=new WebSocketServer({...(upgrade?{noServer:true}:{host:'127.0.0.1',port}),maxPayload:600000,verifyClient:({origin,req})=>
  ['http://localhost:4173','http://127.0.0.1:4173'].includes(origin)&&req.headers.host==='127.0.0.1:'+port
 });
@@ -622,7 +636,7 @@ if(legacyPid)setInterval(()=>{
 },30000).unref();
 hub.on('connection',(ws,req)=>{
  ws.on('error',()=>ws.terminate());
- if(req.url==='/auth')return interactiveLogin(ws);
+ if(!addonsOnly&&req.url==='/auth')return interactiveLogin(ws);
  if(authOnly)return ws.close();
  const send=o=>{if(ws.readyState===1)ws.send(JSON.stringify(o,stripSnapshot))};
  let readGeneration=0;
@@ -630,6 +644,7 @@ hub.on('connection',(ws,req)=>{
   let r,isQueue;
   try{
    r=JSON.parse(data);
+   if(addonsOnly&&r.op!=='addons')return ws.close();
    isQueue=['enqueue','queueEdit','queueRemove','queueNow','queueResume'].includes(r.op);
    if(['get','read','send'].includes(r.op))readGeneration++;
    for(const field of ['bot','account']){
@@ -661,7 +676,7 @@ hub.on('connection',(ws,req)=>{
     if(!pair)throw Error('Comparison expired');
     send({pair,file:item.file,turn:item.reviewId,reviewId:item.reviewId});return;
    }
-   if(['catalog','threads','read','files'].includes(r.op)){
+   if(['catalog','threads','read','files','addons'].includes(r.op)){
     if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string')throw Error('Invalid workspace');
     if(r.op==='threads'&&!['codex','claude'].includes(r.agent))throw Error('Unsupported history provider');
     if((r.op==='read'||r.op==='files'&&r.ref!==undefined)&&!validId(r.ref))throw Error('Invalid thread ID');

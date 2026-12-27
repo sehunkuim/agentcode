@@ -1,3 +1,4 @@
+import {addonManager} from '/out/addon-manager.js';
 import {installSshOrder} from '/out/ssh-order.js';
 import {workspaceWindow} from '/out/workspace-switch.js';
 import {chatCode} from '/out/chat-code.js';
@@ -131,9 +132,19 @@ function isBotHome(w){
 	try{return JSON.parse(localStorage['agentcode.bots']||'[]').some(b=>b.home&&b.host===w.host&&b.root===w.root);}
 	catch{return false;}
 }
+const lastActiveFolder='agentcode.lastWorkspace';
+function rememberWorkspace(w){
+	if(!isBotHome(w))localStorage.setItem(lastActiveFolder,JSON.stringify({host:w.host,root:w.root}));
+}
 function startupWorkspace(){
-	const saved=JSON.parse(sessionStorage.workspace||'null');
+	let saved;
+	try{saved=JSON.parse(sessionStorage.workspace||localStorage.getItem(lastActiveFolder)||'null');}
+	catch{return local;}
 	if(!saved)return local;
+	if(typeof saved.root!=='string'||!saved.root||!hosts.includes(saved.host)){
+		delete sessionStorage.chatId;
+		return local;
+	}
 	if(saved.host!=='Local'&&JSON.parse(localStorage.removedSSHHosts||'[]').includes(saved.host)){
 		delete sessionStorage.workspace;
 		delete sessionStorage.chatId;
@@ -404,6 +415,7 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 		if (!valid()) return;
 		if(!botId){
 			localStorage.setItem(folderKey(w.host), w.root);
+			rememberWorkspace(w);
 			recent = [w, ...JSON.parse(localStorage.folders||'[]').filter(r => key(r) !== key(w))].slice(0, 40);
 			localStorage.folders = JSON.stringify(recent);
 		}
@@ -908,10 +920,11 @@ try {
 			$('place').title=active.root;
 		}
 		localStorage.setItem(folderKey(active.host),active.root);
+		if(!slot.botId)rememberWorkspace(active);
 	}
 } catch (e) {
 	notice(e.message);
-	if (active.host !== 'Local') {
+	if (active.host !== 'Local'||active.root!==local.root) {
 		if (slot.frame) { slot.fail(e.message); throw e; }
 		active = slot.workspace = local;
 		delete sessionStorage.workspace;
@@ -1720,6 +1733,9 @@ function revealReply(id){
 	}
 	scrollEnd(true);draft.focus({preventScroll:true});acknowledge();
 }
+const paneSetting=name=>'agentcode.'+JSON.stringify([name,active.host,active.root,slot.botId||'',paneKey]);
+const chatVisible=()=> (localStorage.getItem(paneSetting('chatClosed'))??localStorage.chatClosed)!=='true';
+const rememberProvider=()=>{if(!slot.botId&&agents[agent.value])localStorage[paneSetting('agent')]=agent.value;};
 function setChat(open = $('agents').hidden, focus = true) {
 	if(peer){if(!open)peer.collapse();else if(focus)draft.focus();return;}
  layout.dock.hidden=!open;
@@ -1727,7 +1743,7 @@ function setChat(open = $('agents').hidden, focus = true) {
 	// Reserve a row above the review bar. Use an editor toast only with chat closed.
 	if(open&&noticeBox.parentElement!==$('agents'))$('pendingPanel').before(noticeBox);
 	if(!open&&noticeBox.parentElement!==document.body)document.body.append(noticeBox);
-	localStorage.chatClosed = String(!open);
+	localStorage[paneSetting('chatClosed')] = String(!open);
 	window.dispatchEvent(new Event('resize'));
 	if (open) {
 		requestAnimationFrame(acknowledge);
@@ -1748,10 +1764,11 @@ window.addEventListener(
 	},
 	true,
 );
-setChat(localStorage.chatClosed !== 'true', false);
-const preferred=localStorage[paneKey+'agent'];
+setChat(chatVisible(), false);
+const preferred=localStorage[paneSetting('agent')]||localStorage[paneKey+'agent'];
 if(agents[preferred])agent.value=preferred;
 else if(peer)agent.value=peer.agent.value==='claude'?'codex':'claude';
+rememberProvider();
 let loadingChat=null,restoreJob=null;
 let chat,
 	connected = false,
@@ -1976,7 +1993,7 @@ function renderCatalog(c) {
 	if(agent.value==='agy')refreshModeTitle();
 	shelf?.report(agent.value,shelf.scope().account,c);
 	drawQuota();
-	if ($('inventory') && $('popup').open) drawInventory($('inventory').dataset.kind);
+	if ($('inventory')?.dataset.kind==='skills' && $('popup').open) drawInventory($('inventory').dataset.kind);
 	const picker = $('model');
 	picker.replaceChildren(new Option('Default model', ''));
 	for (const m of c.models) {
@@ -4789,6 +4806,7 @@ $('more').onclick = () => {
 };
 function changeIdentity(restore=true,accountSwitch=false){
 	leaveSession();
+	rememberProvider();
 	loadingChat=restoreJob=null;
 	remoteThreads.clear();loadingThreads.clear();unavailableThreads.clear();openingThread=null;
 	clearTimeout(reconnect);
@@ -5018,6 +5036,7 @@ function connect() {
 			}
 			acknowledge();
 			agent.value = s.agent;
+			rememberProvider();
 			rememberNative(s);
 			shelf.render();
 			busy = s.running;
@@ -5137,6 +5156,15 @@ function drawInventory(kind) {
 	}
 }
 function inventory(kind) {
+	if(kind!=='skills'){
+		const scope={...active,agent:agent.value,...shelf.scope()};
+		const owner=chatKey();
+		const profile=scope.account?($('identity')?.textContent?.trim()||'사용자 계정'):'Default';
+		const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4191':chat.url;
+		return addonManager({kind,scope,profile,url,cached:catalog[kind],provider:agents[scope.agent],
+			dialog,el,button,icon,ask,close:()=>$('popup').close(),insert:template,
+			changed:items=>{if(owner===chatKey())catalog[kind]=items;}});
+	}
 	const p = dialog(inventoryLabel[kind] + '  ·  ' + agents[agent.value] + ' / ' + active.host);
 	const bar = el('div', '', p);
 	bar.className = 'filterbar';
@@ -5160,8 +5188,8 @@ const descriptions = {
 	'/memory':'봇 메모리 편집',
 	'/remember':'봇 메모리 추가',
 	'/accounts':'서버별 계정 선택',
-	'/mcp': 'MCP 서버 목록',
-	'/plugins': '설치한 플러그인',
+	'/mcp': 'MCP 서버 목록과 추천 · 직접 등록',
+	'/plugins': '마켓 둘러보기 · 플러그인 설치',
 	'/plugin': '플러그인 조회',
 	'/skills': '사용 가능한 스킬',
 	'/new': '새 대화',
@@ -5727,7 +5755,7 @@ slot.finish({
 		checkSshConfig();
 		setTargetsCollapsed(localStorage.compactTargets === 'true');
 		layout.resize();
-		setChat(localStorage.chatClosed !== 'true', false);
+		setChat(chatVisible(), false);
 		if (botId !== undefined) shelf.activate(botId);
 		if (id && id !== selected) select(id);
 		if (!chat) connect();else useSshLogin();

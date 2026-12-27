@@ -12,7 +12,17 @@ export function chatLayout(context) {
  dock.id='chatDock';
  $('agents').before(dock);
  dock.append($('agents'));
- const key='dual:'+JSON.stringify([active.host,active.root]);
+ // Preserve the old non-bot split key. A bot may share its SSH folder
+ // with a normal workspace, but has an independent chat layout.
+ const scope=JSON.stringify([active.host,active.root,...(context.slot.botId?[context.slot.botId]:[])]);
+ const key='dual:'+scope;
+ const pref=name=>name+':'+scope;
+ function size(name,fallback){
+  // Old installations only have a global size. Never write a workspace
+  // drag back to that default, or it will also move other workspaces.
+  const value=Number(localStorage.getItem(pref(name))??localStorage.getItem(name));
+  return Number.isFinite(value)&&value>0?value:fallback;
+ }
  const toggle=document.createElement('button');
  toggle.id='splitChat';
  toggle.innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M8 2v12"/></svg>';
@@ -39,10 +49,10 @@ export function chatLayout(context) {
  let resizing=false,notifying=false;
  function resize(){
   if(resizing||notifying)return;
-  const single=Number(localStorage.width)||Math.min(680,Math.max(350,innerWidth*.32));
-  const dual=Number(localStorage.dualWidth)||Math.min(1060,Math.max(700,innerWidth*.52));
-  dock.style.width=(expanded?dual:single)+'px';
-  if(expanded)ratio(Number(localStorage.chatX)||.5);
+  const width=expanded?size('dualWidth',Math.min(1060,Math.max(700,innerWidth*.52)))
+                      :size('width',Math.min(680,Math.max(350,innerWidth*.32)));
+  dock.style.width=width+'px';
+  if(expanded)ratio(size('chatX',.5));
  }
  function notifyEditor(){
   notifying=true;
@@ -52,7 +62,7 @@ export function chatLayout(context) {
  function ratio(value,save=false,length=dock.clientWidth-sashWidth){
   const min=Math.min(.5,paneMin/Math.max(1,length));
   const v=Math.max(min,Math.min(1-min,value));
-  if(save)localStorage.chatX=v;
+  if(save)localStorage[pref('chatX')]=v;
   dock.style.setProperty('--first',v+'fr');
   dock.style.setProperty('--second',(1-v)+'fr');
   sash.setAttribute('aria-valuenow',Math.round(v*100));
@@ -110,9 +120,9 @@ export function chatLayout(context) {
    drag=null;
    resizing=false;
    dock.classList.remove('dragging');
-   if(done.fraction!=null)localStorage.chatX=done.fraction;
+   if(done.fraction!=null)localStorage[pref('chatX')]=done.fraction;
    if(outer){
-    localStorage[expanded?'dualWidth':'width']=done.applied;
+    localStorage[pref(expanded?'dualWidth':'width')]=done.applied;
     notifyEditor();
    }
   }
@@ -120,9 +130,9 @@ export function chatLayout(context) {
  }
  bindDrag($('split'),true);
  bindDrag(sash,false);
- function show(on){
+ function show(on,persist=true){
   expanded=on;
-  localStorage[key]=String(on);
+  if(persist)localStorage[key]=String(on);
   if(on&&!frame.isConnected){
    frame.chatPeer={...context,collapse:()=>show(false),reveal:()=>{context.reveal();show(true)},ready:()=>{
     theme();frame.dataset.ready='true';
@@ -151,7 +161,9 @@ export function chatLayout(context) {
   e.preventDefault();
  };
  window.addEventListener('resize',resize);
- show(!context.slot.background && localStorage[key]==='true');
- return {dock,resize,notifyEditor,restore(){if(!expanded&&localStorage[key]==='true')show(true)},
+ // A prewarmed SSH frame only creates its second socket on first use.
+ // Mounting it collapsed must not clear the user's saved split.
+ show(!context.slot.background && localStorage[key]==='true',false);
+ return {dock,resize,notifyEditor,restore(){if(!expanded&&localStorage[key]==='true')show(true,false)},
   protectedState:()=>frame.chatPeer?.protectedState?.()||false};
 }

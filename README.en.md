@@ -24,6 +24,12 @@ A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local f
 - Review tool activity and changed lines. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
 - Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address.
 
+## Manage MCP servers and plugins
+
+Type `/mcp` in chat to see registered servers and suggested services, or add an HTTP endpoint or stdio command. Type `/plugins` to browse marketplace entries without a search, filter by source or install a specific `name@marketplace`. Review the target host, account and command before confirming. Only install trusted tools. An MCP service may require separate authorization.
+
+Codex and Claude Code use their CLI catalogs. Antigravity uses cached marketplace metadata first and queries the [official public catalogs](https://antigravity.google/docs/marketplace/?tab=cli) when the cache is empty. Offline results may be limited. The last regular workspace and each folder's chat layout, split widths and selected agents are remembered when you reopen the app.
+
 ## Organize projects, bots and profiles
 
 ![Project folders, multiple providers and bot shortcuts](docs/images/projects.png)
