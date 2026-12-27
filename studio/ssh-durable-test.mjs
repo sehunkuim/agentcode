@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -10,7 +11,8 @@ import WS from 'ws';
 const host=process.argv[2];
 assert(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(host||''));
 if(process.argv[3]==='worker'){
- const adapter=`import sys,os,json,time
+ const adapter=`# ${randomBytes(65536).toString('hex')}
+import sys,os,json,time
 req=json.loads(sys.stdin.readline())
 print(json.dumps(dict(message='PID '+str(os.getpid()))),flush=True)
 import select
@@ -19,7 +21,7 @@ print(json.dumps(dict(message='finished offline')),flush=True)`;
  const source=fs.readFileSync(new URL('./chat.mjs',import.meta.url),'utf8')
  .replace("from 'ws'", "from '"+import.meta.resolve('ws')+"'")
  .replace("from './reviews.mjs'", "from '"+import.meta.resolve('./reviews.mjs')+"'")
- .replace(/import .* from '\.\/backend.mjs';/, "const knownHost=h=>h===process.argv[2],find=a=>a,spawnSsh=(host,args,opts)=>spawn('ssh',args,opts);")
+ .replace(/import .* from '\.\/backend.mjs';/, "const knownHost=h=>h===process.argv[2],find=a=>a,spawnSsh=(host,args,opts)=>{if(args.join(' ').length>1024)throw Error('Oversize SSH command');return spawn('ssh',args,opts)};")
  .replaceAll('import.meta.dirname',JSON.stringify(import.meta.dirname))
  .replace(/header\.adapter=pack\(.*\);/,'header.adapter=pack('+JSON.stringify(adapter)+');')
  .replace(/const port=.*;/,'const port=0;').replace('tickets=port&&','tickets=')
@@ -53,7 +55,7 @@ print(json.dumps(dict(message='finished offline')),flush=True)`;
   throw Error('Timed out: '+events.map(e=>Object.keys(e).join('/')));
  }
  try{
-  await start();send({op:'send',mode:'read',text:'offline fixture'});
+  await start();send({op:'send',mode:'read',text:'offline fixture '+randomBytes(65536).toString('hex')});
   const {selected:id}=await read(e=>e.selected);
   send({op:'get',id});
   const pid=(await read(e=>e.turn?.answer.startsWith('PID'))).turn.answer;

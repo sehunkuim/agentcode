@@ -194,7 +194,7 @@ export function find(name) {
 function sshPty(host, argv, cols, rows) {
 	const id = randomUUID().replaceAll('-', ''), token = randomUUID().replaceAll('-', '');
 	const source = deflateSync(fs.readFileSync(new URL('ssh-terminal.py', import.meta.url))).toString('base64');
-	const remote = 'python3 -I -u -c "import base64,zlib;exec(zlib.decompress(base64.b64decode(\'' + source + '\')))"';
+	const remote = 'python3 -I -u -c "import sys,base64,zlib;exec(zlib.decompress(base64.b64decode(sys.stdin.buffer.readline())))"';
 	const flags = [...sshArgs, '-T', '-o', 'BatchMode=yes', host, remote];
 	let child, retry, heartbeat, timeout, onData, onExit;
 	let generation = 0, offset = 0, attempt = 0, lastReply = Date.now();
@@ -277,7 +277,7 @@ function sshPty(host, argv, cols, rows) {
 				if (text) onData(text);
 			}
 		});
-		proc.stdin.write(JSON.stringify(request) + '\n');
+		proc.stdin.write(source + '\n' + JSON.stringify(request) + '\n');
 	}
 	dial();
 	return {
@@ -301,7 +301,7 @@ function sshPty(host, argv, cols, rows) {
 				const closer = spawnSsh(host, flags, {windowsHide:true, stdio:['pipe','ignore','ignore']});
 				closer.once('error', () => {});
 				closer.stdin.on('error', () => {});
-				closer.stdin.end(JSON.stringify({id, token, generation:++generation, create:false, closing:true}) + '\n');
+				closer.stdin.end(source + '\n' + JSON.stringify({id, token, generation:++generation, create:false, closing:true}) + '\n');
 				setTimeout(() => { if (closer.exitCode === null) closer.kill(); }, 12000).unref();
 			}
 			finish(0);

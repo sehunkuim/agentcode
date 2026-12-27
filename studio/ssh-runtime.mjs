@@ -63,7 +63,8 @@ function transport(s,link,args){
 }
 async function start(s,link){
  const source=fs.readFileSync(path.join(import.meta.dirname,'ssh-runtime.py')).toString('base64');
- const command='python3 -u -c "import base64;exec(base64.b64decode(\''+source+'\'))"';
+ // The runtime reads fd 0 directly. Leave the hello and any following stop on the pipe.
+ const command='python3 -u -c "import sys,base64;exec(base64.b64decode(sys.stdin.buffer.raw.readline()))"';
  const child=link.child=transport(s,link,['-T',s.host,command]);
  const signal=link.abort.signal;
  const remote=await new Promise((resolve,reject)=>{
@@ -76,7 +77,7 @@ async function start(s,link){
     if(Number.isInteger(obj.port)&&obj.port>0&&obj.port<=65535)resolve(obj);
    }catch{}
   });
-  child.stdin.write(JSON.stringify({v:2,id:s.id,token:s.token})+'\n');
+  child.stdin.write(source+'\n'+JSON.stringify({v:2,id:s.id,token:s.token})+'\n');
  });
  if(!owns(s,link))throw Error('SSH connection cancelled');
  // Bind the original authority on every retry. Never point open workbenches
