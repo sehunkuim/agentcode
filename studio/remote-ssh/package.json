@@ -1,0 +1,27 @@
+{
+  "name": "remote-ssh",
+  "publisher": "agentcode",
+  "displayName": "Remote - SSH (agentcode)",
+  "description": "Switch between OpenSSH hosts and reopen the last folder on each server in agentcode.",
+  "version": "1.1.0",
+  "activationEvents": ["onStartupFinished","onTerminalProfile:agentcode.ssh.shell"],
+  "engines": { "vscode": "^1.143.0" },
+  "browser": "./extension.js",
+  "extensionKind": ["web"],
+  "capabilities": {"virtualWorkspaces": true, "untrustedWorkspaces": {"supported": true}},
+  "categories": ["Other"],
+  "contributes": {
+    "terminal": {"profiles":[{"id":"agentcode.ssh.shell","title":"SSH Shell","icon":"terminal-bash"}]},
+    "commands": [
+      {"command":"agentcode.ssh.terminal","category":"Remote-SSH","title":"New Terminal"},
+      {"command":"agentcode.ssh.output","category":"Remote-SSH","title":"Show Connection Log","enablement":"virtualWorkspace"},
+      {"command":"agentcode.ssh.connect","category":"Remote-SSH","title":"Connect to Host..."},
+      {"command":"agentcode.ssh.folder","category":"Remote-SSH","title":"Open Folder on Host..."},
+      {"command":"agentcode.ssh.config","category":"Remote-SSH","title":"Open SSH Configuration File..."},
+      {"command":"agentcode.ssh.refresh","category":"Remote-SSH","title":"Refresh Hosts"},
+      {"command":"agentcode.ssh.remove","category":"Remote-SSH","title":"Remove Host from Sidebar..."},
+      {"command":"agentcode.ssh.restore","category":"Remote-SSH","title":"Restore Host to Sidebar..."},
+      {"command":"agentcode.ssh.disconnect","category":"Remote-SSH","title":"Disconnect and Return to Local"}
+    ]
+  }
+}

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+	<head>
+		<meta charset="utf-8" />
+		<title>agentcode</title>
+		<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='15' fill='%23131b2e'/%3E%3Cpath d='M15 43L31 16L47 43M25 39H45' stroke='%2378dcff' stroke-width='6' stroke-linejoin='round' stroke-linecap='round' fill='none'/%3E%3Ccircle cx='49' cy='18' r='5' fill='%23b59aff'/%3E%3C/svg%3E" />
+		<meta id="vscode-workbench-builtin-extensions" />
+		<link rel="stylesheet" href="/out/app.css" />
+
+		<link rel="stylesheet" href="/style.css" />
+	</head>
+	<body>
+		<nav id="targets" aria-label="Local and SSH workspaces">
+			<button id="toggleTargets" type="button" aria-controls="hostList"></button>
+			<div id="hostList"></div>
+		</nav>
+		<div id="editorColumn">
+			<main id="workbench" data-embedded-workbench></main>
+			<footer id="accountStrip" aria-label="Agent accounts"></footer>
+		</div>
+		<div id="split"></div>
+		<aside id="agents">
+			<header>
+				<strong>Chat</strong><span id="place"></span>
+				<button id="start" title="New chat" aria-label="New chat"></button>
+				<button id="history" title="All conversations" aria-label="All conversations"></button>
+				<button id="more" title="Account and chat options" aria-label="Account and chat options"></button>
+				<button id="closeChat" title="채팅 닫기 (Ctrl+Alt+I)" aria-label="채팅 닫기"></button>
+			</header>
+			<div id="transcript">
+				<div id="stream" role="log" aria-label="Conversation" tabindex="0"><div id="messages"></div></div>
+				<button id="latest" title="최신 메시지로 이동" aria-label="최신 메시지로 이동" hidden></button>
+			</div>
+			<div id="notice" hidden>
+				<span id="noticeText" role="status" aria-atomic="true"></span>
+				<button type="button" id="dismissNotice" aria-label="알림 닫기" title="알림 닫기"></button>
+			</div>
+			<div id="pendingPanel" hidden>
+				<div id="pendingFiles" hidden></div>
+				<div id="pendingBar">
+					<button id="pendingToggle" aria-controls="pendingFiles" aria-expanded="false">
+						<span id="reviewCount"></span><span id="reviewNoun"></span><span id="reviewTotals" class="lineStats"></span>
+					</button>
+					<button id="rejectAll" hidden>Reject all</button>
+					<button id="acceptAll" title="Mark all pending changes as reviewed">Accept all</button>
+				</div>
+			</div>
+			<div id="queuedMessages" role="region" aria-label="전송 대기열" aria-live="polite" hidden></div>
+			<div id="suggestions" hidden></div>
+			<form id="compose">
+				<div id="contextbar">
+					<span id="contextLabel"></span><button type="button" id="clearContext" aria-label="Remove context" hidden>×</button>
+				</div>
+				<div id="attachments"></div>
+				<textarea
+					id="draft"
+					rows="1"
+					placeholder="코드에 대해 질문하거나 수정을 요청하세요"
+					aria-label="Message"
+				></textarea>
+				<div class="inputbar">
+					<button type="button" id="context" title="Attach active file or selected lines" aria-label="Attach context">@</button>
+					<button type="button" id="attach" title="Attach image" aria-label="Attach image"></button>
+					<input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" hidden id="image" />
+					<select id="agent" aria-label="Agent">
+						<option value="codex">Codex</option>
+						<option value="claude">Claude Code</option>
+						<option value="agy">Antigravity</option>
+					</select>
+					<select id="mode" aria-label="Permissions">
+						<option value="edit">Agent</option>
+						<option value="read">Read only</option>
+					</select>
+					<div id="preferences">
+						<select id="model" aria-label="Model"></select
+						><select id="effort" aria-label="Reasoning effort"></select
+						><select id="tier" aria-label="Speed" hidden></select>
+						<button id="meter" type="button" aria-label="남은 컨텍스트">
+							<svg viewBox="0 0 40 40" aria-hidden="true">
+								<circle cx="20" cy="20" r="17" />
+								<circle id="arc" cx="20" cy="20" r="17" pathLength="100" stroke-dasharray="0 100" />
+							</svg>
+						</button>
+					</div>
+					<span id="state" role="status"></span>
+					<button type="button" id="stopAgent" title="현재 응답 중단" aria-label="현재 응답 중단" hidden></button>
+					<button type="submit" id="send" title="Send" aria-label="Send"></button>
+				</div>
+			</form>
+			<section id="reviewPanel" class="collapsed">
+				<div class="tools">
+					<button id="review" aria-expanded="false" aria-controls="changes" title="Git working tree changes">Git</button
+					><select id="branches" aria-label="Git branch"></select>
+					<button id="trees" title="Git worktrees" aria-label="Git worktrees"></button
+					><button id="refresh" title="Refresh" aria-label="Refresh"></button>
+				</div>
+				<div id="changes"></div>
+			</section>
+		</aside>
+		<dialog id="popup">
+			<header><strong id="heading"></strong><button id="dismiss">×</button></header>
+			<div id="content"></div>
+		</dialog>
+		<script>
+			globalThis._VSCODE_FILE_ROOT = location.origin + '/out/';
+		</script>
+		<script type="module" src="client.js"></script>
+	</body>
+</html>

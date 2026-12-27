@@ -1,0 +1,260 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Drawing;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("agentcode")]
+[assembly: AssemblyProduct("agentcode")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
+class Agentcode : Form {
+    readonly WebView2 view = new WebView2();
+    readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+    readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"agentcode");
+    readonly bool verify;
+    readonly bool verifyTheme;
+    const string origin = "http://127.0.0.1:4173";
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int cmd);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+    const int UseDarkMode=20, CaptionColor=35, CaptionTextColor=36;
+    int background=-1, foreground=-1, themeUpdates;
+    bool customCaption;
+    string ThemeFile { get { return Path.Combine(data,"caption.txt"); } }
+
+    // Watch the rendered VS Code title bar, including custom themes and inactive window colors.
+    const string WatchCaption=@"(() => {
+        if (window !== window.top || location.origin !== 'http://127.0.0.1:4173') return;
+        window.agentcodeNativeZoom=true;
+        window.agentcodeWheelLocked=true;
+        const rgb = (value, base) => {
+            const parts = value.match(/[\d.]+/g)?.map(Number);
+            if (!value.startsWith('rgb') || !parts || parts.length < 3) return base;
+            const alpha = parts[3] ?? 1;
+            return base.map((channel, i) => Math.round(channel*(1-alpha)+parts[i]*alpha));
+        };
+        const ref = ([r,g,b]) => r | (g<<8) | (b<<16);
+        const init = () => {
+            const host=document.getElementById('workbench');
+            if (!host) return;
+            let last;
+            const attach = () => {
+                const title=host.querySelector('.monaco-workbench .part.titlebar');
+                if (!title) return;
+                waiting.disconnect();
+                const read = () => {
+                    const style = getComputedStyle(title);
+                    const dark = !!title.closest('.vs-dark,.hc-black');
+                    const bg = rgb(style.backgroundColor, dark ? [24,24,24] : [245,245,245]);
+                    const fg = rgb(style.color, bg);
+                    const message = 'agentcode.caption:'+ref(bg)+':'+ref(fg);
+                    if (message !== last) {
+                        last = message;
+                        window.chrome.webview.postMessage(message);
+                    }
+                };
+                const listener = new MutationObserver(read);
+                listener.observe(title,{attributeFilter:['style','class']});
+                listener.observe(title.closest('.monaco-workbench'),{attributeFilter:['style','class']});
+                read();
+            };
+            const waiting=new MutationObserver(attach);
+            waiting.observe(host,{childList:true,subtree:true});
+            attach();
+        };
+        document.addEventListener('DOMContentLoaded',init,{once:true});
+    })();";
+
+    static bool Dark(int color) {
+        var c=ColorTranslator.FromWin32(color);
+        return c.R*299+c.G*587+c.B*114<128000;
+    }
+    void ApplyCaption(int bg,int fg) {
+        int mode=Dark(bg)?1:0;
+        if(DwmSetWindowAttribute(Handle,UseDarkMode,ref mode,4)!=0)
+            DwmSetWindowAttribute(Handle,19,ref mode,4);
+        int surface=SystemInformation.HighContrast ? -1 : bg;
+        int text=SystemInformation.HighContrast ? -1 : fg;
+        customCaption=DwmSetWindowAttribute(Handle,CaptionColor,ref surface,4)==0;
+        customCaption&=DwmSetWindowAttribute(Handle,CaptionTextColor,ref text,4)==0;
+        background=bg; foreground=fg;
+        BackColor=ColorTranslator.FromWin32(bg);
+        view.DefaultBackgroundColor=BackColor;
+    }
+    bool ReadCaption(string message) {
+        if(message==null || message.Length>48)return false;
+        var parts=message.Split(':');
+        int bg,fg;
+        if(parts.Length!=3 || parts[0]!="agentcode.caption" ||
+           !Int32.TryParse(parts[1],out bg) || !Int32.TryParse(parts[2],out fg) ||
+           bg<0 || bg>0xffffff || fg<0 || fg>0xffffff)return false;
+        ApplyCaption(bg,fg);
+        return true;
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        if(background>=0){ApplyCaption(background,foreground);return;}
+        try {
+            if(!verify && File.Exists(ThemeFile) && ReadCaption(File.ReadAllText(ThemeFile)))return;
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        ApplyCaption(0x181818,0xe6e6e6);
+    }
+    void CaptionMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e) {
+        if(e.Source!=origin+"/")return;
+        string message;
+        try {message=e.TryGetWebMessageAsString();}catch(ArgumentException){return;}
+        if(message!=null && message.StartsWith("agentcode.zoom:",StringComparison.Ordinal)){
+            int percent;
+            if(Int32.TryParse(message.Substring("agentcode.zoom:".Length),out percent) && percent>=50 && percent<=200)
+                view.ZoomFactor=percent/100.0;
+            return;
+        }
+        if(!ReadCaption(message))return;
+        themeUpdates++;
+        if(verify)return;
+        try {File.WriteAllText(ThemeFile,message);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+
+    Agentcode(bool test,bool testTheme) {
+        verify=test;
+        verifyTheme=testTheme;
+        Text="agentcode";
+        Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        BackColor=Color.FromArgb(21,22,25);
+        StartPosition=FormStartPosition.CenterScreen;
+        Size=new Size(1350,850);
+        MinimumSize=new Size(800,500);
+        if(test){Opacity=0;ShowInTaskbar=false;}
+        else WindowState=FormWindowState.Maximized;
+        view.Dock=DockStyle.Fill;
+        view.DefaultBackgroundColor=BackColor;
+        Controls.Add(view);
+        Shown+=Start;
+    }
+    async Task Backend() {
+        var info=new ProcessStartInfo(Path.Combine(root,"node.exe"),"launch.mjs");
+        info.WorkingDirectory=Path.Combine(root,"studio");
+        info.UseShellExecute=false;info.CreateNoWindow=true;info.RedirectStandardError=true;
+        using(var p=Process.Start(info)){
+            var err=p.StandardError.ReadToEndAsync();
+            await Task.Run(()=>p.WaitForExit());
+            if(p.ExitCode!=0)throw new Exception(await err);
+        }
+    }
+    static void External(string url) {
+        Uri uri;
+        if(Uri.TryCreate(url,UriKind.Absolute,out uri) && (uri.Scheme=="https" || uri.Scheme=="http"))
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});
+    }
+    async void Start(object sender, EventArgs e) {
+        try {
+            Directory.CreateDirectory(data);
+            await Backend();
+            var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(data,"WebView2"));
+            if(verifyTheme || (verify && Array.IndexOf(Environment.GetCommandLineArgs(),"--verify-zoom")>=0)){
+                var options=env.CreateCoreWebView2ControllerOptions();
+                options.ProfileName="CaptionTest";
+                options.IsInPrivateModeEnabled=true;
+                await view.EnsureCoreWebView2Async(env,options);
+            }else await view.EnsureCoreWebView2Async(env);
+            var core=view.CoreWebView2;
+            core.WebMessageReceived+=CaptionMessage;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(WatchCaption);
+            // Only the explicit keyboard commands in client.js may zoom the IDE.
+            // WebView2 otherwise handles Ctrl+wheel, including over embedded content.
+            core.Settings.IsZoomControlEnabled=false;
+            core.Settings.IsStatusBarEnabled=false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            core.NavigationStarting+=(s,a)=>{
+                if(!a.Uri.StartsWith(origin+"/",StringComparison.OrdinalIgnoreCase)){a.Cancel=true;External(a.Uri);}
+            };
+            core.NewWindowRequested+=(s,a)=>{
+                a.Handled=true;
+                if(a.Uri.StartsWith("blob:"+origin+"/")){a.Handled=false;return;}
+                External(a.Uri);
+            };
+            core.DocumentTitleChanged+=(s,a)=>{
+                var title=core.DocumentTitle;
+                Text=String.IsNullOrWhiteSpace(title) ? "agentcode" :
+                    (title.Contains("agentcode")?title:title+" — agentcode");
+            };
+            core.Navigate(origin+"/");
+            if(verify){
+                string state="";
+                for(int i=0;i<90;i++){
+                    await Task.Delay(300);
+                    var ok=await core.ExecuteScriptAsync("!!(document.querySelector('.monaco-workbench') && document.querySelector('#draft') && document.querySelector('#hostList svg') && document.querySelector('#state').textContent.indexOf('Connecting')===-1)");
+                    if(ok=="true" && themeUpdates>0){
+                        var result="PASS "+Text+" "+core.Source;
+                        if(verifyTheme)result+=await CheckTheme(core);
+                        if(Array.IndexOf(Environment.GetCommandLineArgs(),"--verify-zoom")>=0){
+                            if(core.Settings.IsZoomControlEnabled)throw new Exception("Native mouse wheel zoom is enabled");
+                            foreach(int target in new int[]{110,100,90,100}){
+                                string key=target==110?"Equal":target==90?"Minus":"Digit0";
+                                await core.ExecuteScriptAsync("document.getElementById('draft').dispatchEvent(new KeyboardEvent('keydown',{code:'"+key+"',ctrlKey:true,bubbles:true,cancelable:true}))");
+                                for(int j=0;j<30 && Math.Abs(view.ZoomFactor-target/100.0)>.01;j++)await Task.Delay(50);
+                                if(Math.Abs(view.ZoomFactor-target/100.0)>.01)throw new Exception("Zoom mismatch: "+view.ZoomFactor);
+                            }
+                            result+=" zoom PASS";
+                        }
+                        File.WriteAllText(Path.Combine(data,"verify.log"),result);
+                        Close();return;
+                    }
+                    if(i%10==9)state=await core.ExecuteScriptAsync("JSON.stringify({ready:document.readyState,editor:!!document.querySelector('.monaco-workbench'),draft:!!document.querySelector('#draft'),icons:!!document.querySelector('#hostList svg'),status:document.querySelector('#state')?.textContent,error:document.querySelector('#notice')?.textContent.slice(0,120)})");
+                }
+                throw new Exception("Timed out opening the workbench "+state+" caption events: "+themeUpdates);
+            }
+            view.Focus();
+        }catch(Exception ex){
+            Environment.ExitCode=1;
+            File.WriteAllText(Path.Combine(data,verify?"verify.log":"startup.log"),ex.ToString());
+            if(!verify)MessageBox.Show(ex.Message,"agentcode",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            Close();
+        }
+    }
+    async Task<string> CheckTheme(CoreWebView2 core){
+        string result="";
+        for(int i=0;i<3;i++){
+            bool before=Dark(background);
+            if(i>0){
+                await core.ExecuteScriptAsync("void window.commands.executeCommand('workbench.action.toggleLightDarkThemes')");
+                for(int j=0;j<60 && Dark(background)==before;j++)await Task.Delay(150);
+                if(Dark(background)==before)throw new Exception("Caption did not switch."+result);
+            }
+            int mode;
+            if(!customCaption || DwmGetWindowAttribute(Handle,UseDarkMode,out mode,4)!=0 || (mode!=0)!=Dark(background))
+                throw new Exception("Unexpected native caption mode.");
+            result+="\n"+(mode!=0?"dark":"light")+" "+ColorTranslator.ToHtml(ColorTranslator.FromWin32(background))+" "+ColorTranslator.ToHtml(ColorTranslator.FromWin32(foreground));
+        }
+        return result;
+    }
+    [STAThread] static void Main(string[] args) {
+        bool testTheme=Array.IndexOf(args,"--verify-theme")>=0;
+        bool test=testTheme||Array.IndexOf(args,"--verify")>=0;
+        bool created;
+        using(var guard=new Mutex(true,@"Local\agentcode.desktop"+(test?".verify":""),out created)){
+            if(!created){
+                foreach(var p in Process.GetProcessesByName("agentcode")){
+                    if(p.Id==Process.GetCurrentProcess().Id||p.MainWindowHandle==IntPtr.Zero)continue;
+                    if(IsIconic(p.MainWindowHandle))ShowWindow(p.MainWindowHandle,9);
+                    SetForegroundWindow(p.MainWindowHandle);break;
+                }
+                return;
+            }
+            SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new Agentcode(test,testTheme));
+        }
+    }
+}

@@ -1,0 +1,95 @@
+.diagramMessage {
+ padding: 18px;
+ color: var(--studio-descriptionForeground,var(--studio-ink));
+ font-size: 12px;
+ text-align: center;
+ white-space: normal;
+}
+.diagramPanel {
+ display: flex;
+ flex-direction: column;
+ min-width: 0;
+ overflow: hidden;
+ background: light-dark(#fafbfd,#21252b);
+ color: light-dark(#384459,#c4d0dc);
+ font: 12px/1.4 'Segoe UI', sans-serif;
+}
+.diagramBar {
+ display: flex;
+ align-items: center;
+ justify-content: flex-end;
+ flex: none;
+ gap: 2px;
+ padding: 4px 6px;
+}
+#agents .diagramBar button, .diagramModal .diagramBar button {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ min-width: 25px;
+ height: 24px;
+ padding: 2px 5px;
+ border: none;
+ border-radius: 5px;
+ font: inherit;
+ font-variant-numeric: tabular-nums;
+ color: inherit;
+ background: transparent;
+ cursor: pointer;
+}
+#agents .diagramBar button:hover, .diagramModal .diagramBar button:hover {background: var(--studio-hover,#8882)}
+.diagramBar button:disabled {opacity: .4}
+.diagramBar button:last-child {margin-left: 6px}
+.diagramBar button:focus-visible, .diagramView:focus-visible {outline: 1px solid var(--studio-focusBorder,#57a1e0);outline-offset: -2px}
+.diagramView {
+ flex: 1 1 auto;
+ min-height: 0;
+ max-height: min(52vh,480px);
+ overflow: auto;
+ box-sizing: border-box;
+ contain: strict;
+ overflow-anchor: none;
+ scrollbar-width: thin;
+ scrollbar-gutter: stable;
+ cursor: grab;
+ touch-action: pan-x pan-y;
+}
+.diagramView:active {cursor: grabbing}
+.diagramCanvas {
+ position: relative;
+ min-width: 100%;
+ min-height: 100%;
+ pointer-events: none;
+ overflow: clip;
+}
+#agents .turn .body .diagramView img, .diagramView img {
+ display: block;
+ position: absolute;
+ top: 0;
+ left: 0;
+ transform-origin: top left;
+ max-width: none;
+ max-height: none;
+ margin: 0 auto;
+ padding: 0;
+ border: none;
+ border-radius: 0;
+ cursor: inherit;
+ pointer-events: none;
+ user-select: none;
+}
+dialog.diagramModal {
+ box-sizing: border-box;
+ background: light-dark(#fafbfd,#21252b);
+ color: var(--studio-ink);
+ width: 94vw;
+ height: 92vh;
+ padding: 0;
+ border-radius: 12px;
+ border: 1px solid var(--studio-line,#8886);
+ box-shadow: 0 12px 42px #0004;
+}
+.diagramModal::backdrop {background: #080b10a8}
+.diagramModal .diagramPanel {height: 100%}
+.diagramModal .diagramView {max-height: none}
+.diagramModal .diagramBar {padding: 8px}

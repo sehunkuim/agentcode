@@ -1,0 +1,60 @@
+diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
+index 75f9238f..878e436f 100644
+--- a/src/vs/workbench/browser/layout.ts
++++ b/src/vs/workbench/browser/layout.ts
+@@ -1752,7 +1752,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 	layout(): void {
+ 		if (!this.disposed) {
+-			this._mainContainerDimension = getClientArea(this.state.runtime.mainWindowFullscreen ?
++			this._mainContainerDimension = getClientArea(this.state.runtime.mainWindowFullscreen && !this.parent.hasAttribute('data-embedded-workbench') ?
+ 				mainWindow.document.body : 	// in fullscreen mode, make sure to use <body> element because
+ 				this.parent,				// in that case the workbench will span the entire site
+ 				this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+diff --git a/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts b/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts
+index 1ffa4871..72584013 100644
+--- a/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts
++++ b/src/vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions.ts
+@@ -140,6 +140,7 @@ MenuRegistry.appendMenuItems([
+ 				icon: auxiliaryBarLeftOffIcon,
+ 			},
+ 			when: ContextKeyExpr.and(
++				ContextKeyExpr.notEquals('studio.embedded', true),
+ 				IsAuxiliaryWindowContext.negate(),
+ 				ContextKeyExpr.or(
+ 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
+@@ -159,6 +160,7 @@ MenuRegistry.appendMenuItems([
+ 				icon: auxiliaryBarRightOffIcon,
+ 			},
+ 			when: ContextKeyExpr.and(
++				ContextKeyExpr.notEquals('studio.embedded', true),
+ 				IsAuxiliaryWindowContext.negate(),
+ 				ContextKeyExpr.or(
+ 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
+diff --git a/src/vs/workbench/browser/web.api.ts b/src/vs/workbench/browser/web.api.ts
+index 5d529989..cd66e9dd 100644
+--- a/src/vs/workbench/browser/web.api.ts
++++ b/src/vs/workbench/browser/web.api.ts
+@@ -147,6 +147,8 @@ export interface IWorkbench {
+ }
+ 
+ export interface IWorkbenchConstructionOptions {
++	/** Optional filesystem bridges installed before workspace configuration is read. */
++	readonly workspaceFileSystems?: ReadonlyMap<string, import('../../platform/files/common/files.js').IFileSystemProvider>;
+ 
+ 	//#region Connection related configuration
+ 
+diff --git a/src/vs/workbench/browser/web.main.ts b/src/vs/workbench/browser/web.main.ts
+index a2f09581..8e6fa4c1 100644
+--- a/src/vs/workbench/browser/web.main.ts
++++ b/src/vs/workbench/browser/web.main.ts
+@@ -298,6 +298,9 @@ export class BrowserMain extends Disposable {
+ 		const fileLogger = new BufferLogger();
+ 		const fileService = this._register(new FileService(fileLogger));
+ 		serviceCollection.set(IFileService, fileService);
++		for (const [scheme, provider] of this.configuration.workspaceFileSystems ?? []) {
++			this._register(fileService.registerProvider(scheme, provider));
++		}
+ 
+ 		// Logger
+ 		const loggerService = new FileLoggerService(getLogLevel(environmentService), logsPath, fileService);

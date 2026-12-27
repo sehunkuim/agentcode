@@ -1,0 +1,37 @@
+# AgentCode
+
+A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local folders and over SSH. Open a project, follow commands and file edits next to the Code - OSS editor, and review a diff before keeping a change.
+
+**[Download for Windows x64](https://github.com/sehunkuim/agentcode/releases/latest/download/agentcode-Setup-x64.exe)** · [Release notes and checksums](https://github.com/sehunkuim/agentcode/releases/latest) · [Source ZIP](https://github.com/sehunkuim/agentcode/archive/refs/heads/main.zip) · [한국어](README.md)
+
+![Inspecting a Python edit and its tests in AgentCode](docs/images/overview.png)
+
+> [!IMPORTANT]
+> AgentCode can preconnect to visible hosts from your SSH configuration on startup. A fresh chat defaults to **Full Permissions**, which allows commands and file changes. Choose **Read only** in the permission menu before sending a message if you just want to explore. Use trusted devices, servers and folders. Keep local service ports private.
+
+## Quick start
+
+1. Install Python 3.11+ on PATH, Git and WebView2 Runtime. For SSH, install Windows OpenSSH Client and make sure Python 3 is available on the host.
+2. Check the unsigned installer's SHA-256 against the release using `Get-FileHash .\agentcode-Setup-x64.exe`. Run the installer on Windows x64. Node.js is included. The Python and Jupyter add-on is optional. Setup leaves an existing installation untouched.
+3. Open a local folder or choose a host in the left rail. Install your preferred agent CLI on the machine running the task. Select an account at the bottom and sign in. The CLI, credentials and subscriptions are separate. Providers may process submitted text and files according to their terms.
+
+## Work across two sessions
+
+![Side-by-side chats with a diff and a Mermaid diagram](docs/images/split.png)
+
+- Split the chat into two adjustable columns or switch sessions while a reply is streaming. The original task continues in the background. Unsent text and images stay in that pane's memory until the window closes.
+- Press **Enter** to queue a follow-up or **Ctrl+Enter** to request immediate delivery. If a running turn must stop first, the app asks for confirmation.
+- Review tool activity and changed lines. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
+- Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address.
+
+## Organize projects, bots and profiles
+
+![Project folders, multiple providers and bot shortcuts](docs/images/projects.png)
+
+Group conversations across hosts, rename sessions, and reopen supported CLI conversations with `/resume`. Each bot has its own folder and instructions in `SOUL.md` and `memory.md`. Add profiles from the accounts bar. Quota information depends on the CLI. Some desktop-only extensions may be incompatible.
+
+The screenshots show the real interface with illustrative code, hosts and responses. The current UI mixes Korean and English.
+
+[Building from source](docs/BUILD.md) · [MIT license](LICENSE.txt) · [Third-party notices](ThirdPartyNotices.txt)
+
+AgentCode is an independent Code - OSS project. Third-party components and trademarks belong to their respective owners.
