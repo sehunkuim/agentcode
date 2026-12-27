@@ -106,7 +106,7 @@ async function api(op, params = {}, base = '', signal) {
 	}
 	return data;
 }
-const { root, hosts, extensions, profileChat } = await api('init');
+const { root, hosts, extensions, profileChat, sshNotebook } = await api('init');
 // Only very old, still-running servers have a frozen list and no profileChat.
 // Preserve their existing terminal and chat IDs until a cold start.
 if(location.port==='4173'&&(profileChat===undefined||window.top.agentcodeNativeZoom||sessionStorage.sshSession)){
@@ -824,6 +824,11 @@ function syncSshHosts() {
 }
 async function sshAction(action, host) {
 	if(action==='workspace')return {...active};
+	if(action==='notebook'){
+		if(active.host==='Local')return;
+		const endpoint=sshNotebook?(upgradedHost(active.host)?serviceFor(active.host):location.origin):'http://127.0.0.1:4192';
+		return {...active,url:endpoint.replace(/^http/,'ws')+'/notebook'};
+	}
 	if(action==='foreground')return foreground();
 	if(action==='syntax')return (await api('syntax',{...active,text:host},shellBridge())).value;
 	if(action==='terminal'){
@@ -959,7 +964,7 @@ if(native){
 	const ssh=extensions.find(e=>e.packageJSON.name==='remote-ssh')?.packageJSON;
 	if(ssh){
 		delete ssh.contributes.terminal;
-		ssh.activationEvents=[];
+		ssh.activationEvents=runtime.sshHost?['onNotebook:jupyter-notebook']:[];
 		ssh.contributes.commands=ssh.contributes.commands.filter(c=>c.command!=='agentcode.ssh.terminal');
 		$('vscode-workbench-builtin-extensions').dataset.settings=JSON.stringify(extensions);
 	}
@@ -1358,7 +1363,8 @@ if(!peer)create($('workbench'), {
 		},
 	},
 	configurationDefaults: {
-		...(!native?{'terminal.integrated.defaultProfile.windows':'SSH Shell',
+		...(!native?{'workbench.editorAssociations':{'*.ipynb':'jupyter-notebook'},
+			'terminal.integrated.defaultProfile.windows':'SSH Shell',
 			'terminal.integrated.enablePersistentSessions':false,
 			'terminal.integrated.defaultProfile.linux':'SSH Shell',
 			'terminal.integrated.defaultProfile.osx':'SSH Shell'}:{}),
@@ -1385,7 +1391,13 @@ if(!peer)create($('workbench'), {
 	},
 	productConfiguration: {
 		builtInExtensionsEnabledWithAutoUpdates: [],
-		...runtime.product, version: '1.143.1', nameShort: 'agentcode', nameLong: 'agentcode', applicationName: 'agentcode',
+		...runtime.product,
+		...(virtualDesktop?{extensionVirtualWorkspacesSupport:{
+			...runtime.product?.extensionVirtualWorkspacesSupport,
+			'ms-toolsai.jupyter':{override:false},
+			'ms-python.python':{override:false},
+			'ms-python.vscode-python-envs':{override:false}
+		}}:{}), version: '1.143.1', nameShort: 'agentcode', nameLong: 'agentcode', applicationName: 'agentcode',
 		// Codex bundles a desktop-only audio helper. Run its Node entry point
 		// on the Windows extension host, never in the browser worker.
 		...(desktopExtensions ? {extensionKind:{

@@ -52,6 +52,12 @@ Code - OSS 편집기 옆에서 Codex, Claude Code, Antigravity CLI를 실행합�
 
 Codex와 Claude Code는 CLI에서 마켓 목록을 조회합니다. Antigravity는 로컬 마켓 캐시를 우선 사용하고, 캐시가 없으면 [공식 마켓](https://antigravity.google/docs/marketplace/?tab=cli)의 공개 목록을 요청합니다. 오프라인에서는 일부 예시만 표시될 수 있습니다. MCP 추천 주소는 [Microsoft Learn](https://learn.microsoft.com/training/support/mcp), [Context7](https://context7.com/docs/resources/all-clients), [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/), [Linear](https://linear.app/docs/mcp), [Notion](https://developers.notion.com/guides/mcp/get-started-with-mcp)의 연결 안내를 따릅니다.
 
+## SSH에서 Jupyter 실행하기
+
+SSH 폴더 안의 `.ipynb`를 열고 **Select Kernel → Remote - SSH (agentcode)**에서 서버 이름과 Python 경로를 확인하세요. 서버의 Python 커널과 ipykernel이 설치된 프로젝트 `.venv`, `venv`를 찾습니다. 서버에 Jupyter가 없으면 설치 동의 후 `~/.agcode/jupyter`에 전용 가상환경을 만듭니다. 셀 실행에는 신뢰한 폴더가 필요합니다.
+
+노트북마다 첫 셀 실행 때 SSH로 커널을 시작합니다. 노트북을 닫거나 연결이 끊기면 커널 상태가 사라질 수 있습니다. 별도 Jupyter 웹 서버나 외부 공개 포트는 필요하지 않습니다.
+
 ## SSH 작업 이어보기
 
 Linux 서버에서 이미 시작한 에이전트 작업은 PC를 종료해도 마지막 연결 후 최대 24시간 실행됩니다. 같은 Windows 계정으로 같은 대화를 열면 진행 중인 작업이나 완료된 출력을 불러옵니다. 서버에 상시 데몬이나 별도 TCP 포트를 만들지 않습니다. 전송 대기 중인 메시지와 로그인은 대상에서 제외됩니다. 승인 대기, 서버 재시작, 로그아웃 시 프로세스를 종료하는 서버 정책에 따라 작업이 멈출 수 있습니다.

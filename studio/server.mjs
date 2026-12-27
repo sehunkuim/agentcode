@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
+import { attachNotebook } from './ssh-notebook.mjs';
 import { attachPorts } from './ports.mjs';
 import { refreshHosts, files, launch, sessions, knownHost, resetWorker } from './backend.mjs';
 import { authenticatedHosts,forgetSsh,sshLogin,pickIdentity,sshTrace,workspaceStep } from './ssh-auth.mjs';
@@ -147,7 +148,7 @@ const server = http.createServer(async (req, res) => {
 			}
 			const result =
 				r.op === 'init'
-					? { profileChat: true, hosts: refreshHosts(), root: process.env.AGENTCODE_WORKSPACE || path.resolve('..'), extensions }
+					? { profileChat: true, sshNotebook:true, hosts: refreshHosts(), root: process.env.AGENTCODE_WORKSPACE || path.resolve('..'), extensions }
 					: r.op === 'sessions'
 						? [...sessions.values()].map((s) => s.meta)
 						: r.op === 'launch'
@@ -222,6 +223,7 @@ server.on('upgrade', (req, socket, head) => {
 	if (upgrading && (req.url==='/'||req.url==='/auth'))return companion.upgradeChat(req,socket,head);
 	sockets.handleUpgrade(req, socket, head, (ws) => {
 		ws.on('error', () => ws.terminate());
+		if (req.url === '/notebook' && !bridge) return attachNotebook(ws);
 		if (req.url === '/ports' && (secureService || (!upgrading && !bridge))) return attachPorts(ws);
 		if (req.url === '/live') {
 			live.add(ws);

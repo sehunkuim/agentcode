@@ -16,7 +16,7 @@ def add(name, data):
 with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as z:
     for name in ['agentcode.exe','agentcode.ico','node.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll']:
         add(name,(app/name).read_bytes())
-    for name in ['server.mjs','ports.mjs','addons.py','skills.py','ssh-auth.mjs','ssh-prompt.exe','launch.mjs','extension-host.mjs','ssh-runtime.mjs','ssh-runtime.py','chat.mjs','reviews.mjs','backend.mjs','files.py','rpc.py','turn.py','agent-lease.py','ssh-terminal.py','style.css','index.html','client.js','package.json']:
+    for name in ['server.mjs','ports.mjs','addons.py','skills.py','ssh-auth.mjs','ssh-prompt.exe','launch.mjs','extension-host.mjs','ssh-runtime.mjs','ssh-runtime.py','chat.mjs','reviews.mjs','backend.mjs','files.py','rpc.py','turn.py','agent-lease.py','ssh-terminal.py','ssh-notebook.py','ssh-notebook.mjs','style.css','index.html','client.js','package.json']:
         # Warm upgrades may have a compact, syntax-equivalent adapter for an
         # old process. A clean installation always uses the original sources.
         source=studio if name in ('turn.py','rpc.py') else app/'studio'

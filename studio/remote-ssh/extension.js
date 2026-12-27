@@ -58,6 +58,7 @@ async function chooseHost(run, action, title) {
 
 exports.activate = function(context) {
 	const run = (action, host) => vscode.commands.executeCommand('studio.ssh', action, host);
+	sshNotebooks(context,run);
 	if(vscode.workspace.workspaceFolders?.[0]?.uri.scheme==='studio'){
 		const output=vscode.window.createOutputChannel('Remote - SSH');
 		const problems=vscode.languages.createDiagnosticCollection('agentcode-python');
@@ -201,3 +202,153 @@ exports.activate = function(context) {
 	}
 };
 
+
+function sshNotebooks(context,run){
+ const live=new Map(),controllers=new Map(),enc=new TextEncoder();
+ const subs=context.subscriptions;
+ let loading;
+ function close(doc){
+  const session=live.get(doc);
+  if(!session)return;
+  live.delete(doc);
+  session.ws.close();
+ }
+ function output(kind,b){
+  const Item=vscode.NotebookCellOutputItem;
+  if(kind==='stream')return b.name==='stderr'?Item.stderr(b.text):Item.stdout(b.text);
+  if(kind==='error'){
+   const e=new Error(b.evalue);
+   e.name=b.ename;e.stack=b.traceback.join('\n');
+   return Item.error(e);
+  }
+  const items=[];
+  for(const [mime,value] of Object.entries(b.data||{})){
+   const text=typeof value==='string'?value:JSON.stringify(value);
+   const bytes=/^(image\/(png|jpeg|gif)|application\/pdf)$/.test(mime)?
+    Uint8Array.from(atob(text),c=>c.charCodeAt(0)):enc.encode(text);
+   items.push(new Item(bytes,mime));
+  }
+  return items;
+ }
+ function request(w,config){
+  return new Promise((resolve,reject)=>{
+   const ws=new WebSocket(w.url);
+   const timer=setTimeout(()=>ws.close(),config.setup?180000:30000);
+   ws.onopen=()=>ws.send(JSON.stringify({host:w.host,root:w.root,directory:'',...config}));
+   ws.onmessage=e=>{
+    const data=JSON.parse(e.data);
+    if(data.error&&!data.setup)reject(Error(data.error));else resolve(data);
+    ws.close();
+   };
+   ws.onclose=()=>{clearTimeout(timer);reject(Error('SSH Jupyter 연결 실패 · '+w.host))};
+  });
+ }
+ function connect(w,doc,kernel){
+  const relative=vscode.workspace.asRelativePath(doc.uri,false).replace(/\\/g,'/');
+  const directory=relative.includes('/')?relative.slice(0,relative.lastIndexOf('/')):'';
+  let resolve,reject,cell;
+  const ws=new WebSocket(w.url);
+  const ready=new Promise((ok,fail)=>{resolve=ok;reject=fail});
+  const timer=setTimeout(()=>ws.close(),60000);
+  ready.catch(()=>{});
+  const session={kernel,ws,tail:Promise.resolve(),ready,execute(ex,code){
+   return new Promise((ok,fail)=>{
+    cell={ex,ok,fail};
+    ws.send(JSON.stringify({code}));
+   });
+  }};
+  live.set(doc,session);
+  ws.onopen=()=>ws.send(JSON.stringify({host:w.host,root:w.root,directory,kernel}));
+  const fail=error=>{
+   clearTimeout(timer);
+   if(live.get(doc)===session)live.delete(doc);
+   reject(error);cell?.fail(error);cell=null;
+  };
+  ws.onclose=()=>fail(Error('SSH 커널 연결 종료 · '+w.host));
+  ws.onmessage=e=>{
+   try{
+    const m=JSON.parse(e.data);
+    if(m.error)throw Error(m.error);
+    if(m.ready){clearTimeout(timer);resolve();return}
+    if(!cell)return;
+    const {ex}=cell;
+    if(m.done!==undefined){cell.ok(m.done);cell=null;return}
+    const b=m.body;
+    if(m.kind==='execute_input'){ex.executionOrder=b.execution_count;return}
+    if(m.kind==='clear_output'){ex.clearOutput();return}
+    const items=output(m.kind,b);
+    ex.appendOutput(new vscode.NotebookCellOutput(Array.isArray(items)?items:[items],b.metadata));
+   }catch(err){fail(err);ws.close()}
+  };
+  return session;
+ }
+ function register(w,k){
+  if(controllers.has(k.id))return;
+  const ctl=vscode.notebooks.createNotebookController('ssh-'+encodeURIComponent(w.host)+'-'+encodeURIComponent(k.id),'jupyter-notebook','SSH · '+w.host+' · '+k.label);
+  controllers.set(k.id,ctl);subs.push(ctl);
+  ctl.description=k.python;
+  ctl.detail=w.host+' · '+k.id+' · '+k.python;
+  ctl.supportedLanguages=['python'];ctl.supportsExecutionOrder=true;
+  ctl.interruptHandler=doc=>{
+   const s=live.get(doc);
+   if(s?.ws.readyState===1)s.ws.send(JSON.stringify({interrupt:true}));
+  };
+  subs.push(ctl.onDidChangeSelectedNotebooks(({notebook,selected})=>{
+   if(!selected&&live.get(notebook)?.kernel===k.id)close(notebook);
+  }));
+  ctl.executeHandler=async(cells,doc)=>{
+   if(!vscode.workspace.isTrusted){
+    vscode.window.showWarningMessage('SSH에서 셀을 실행하려면 먼저 작업 폴더를 신뢰하세요.');
+    return;
+   }
+   if(!vscode.workspace.getWorkspaceFolder(doc.uri))return vscode.window.showErrorMessage('SSH 작업 폴더 안의 노트북만 실행할 수 있습니다.');
+   if(live.get(doc)?.kernel!==k.id)close(doc);
+   const s=live.get(doc)||connect(w,doc,k.id);
+   s.tail=s.tail.then(async()=>{
+    for(const c of cells){
+     if(doc.isClosed||c.kind!==vscode.NotebookCellKind.Code)continue;
+     const ex=ctl.createNotebookCellExecution(c);
+     ex.start(Date.now());
+     let ok=false;
+     try{
+      await ex.clearOutput();
+      await s.ready;
+      ok=await s.execute(ex,c.document.getText());
+     }catch(e){await ex.appendOutput(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(e)]))}
+     finally{ex.end(ok,Date.now())}
+     if(!ok)break;
+    }
+   }).catch(e=>vscode.window.showErrorMessage(e.message));
+   return s.tail;
+  };
+ }
+ async function load(){
+  const w=await run('notebook');
+  if(!w)return;
+  let result=await request(w,{});
+  if(result.setup){
+   if(!vscode.workspace.isTrusted)return vscode.window.showWarningMessage(result.error);
+   const action='SSH에 설치';
+   if(await vscode.window.showInformationMessage(w.host+' · ~/.agcode/jupyter 전용 가상환경에 ipykernel을 설치할까요?',action)!==action)return;
+   await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:w.host+' · Jupyter 설치 중'},()=>request(w,{setup:true}));
+   result=await request(w,{});
+   if(result.error)throw Error(result.error);
+  }
+  for(const k of result.kernels)register(w,k);
+ }
+ async function open(doc){
+  if(doc.notebookType!=='jupyter-notebook')return;
+  try{
+   loading??=load().finally(()=>{loading=null});
+   await loading;
+   if(doc.isClosed)return;
+   const meta=doc.metadata.metadata||doc.metadata;
+   const preferred=controllers.get(meta.kernelspec?.name)||controllers.get('project-.venv')||controllers.get('project-venv')||controllers.get('python3')||controllers.values().next().value;
+   preferred?.updateNotebookAffinity(doc,vscode.NotebookControllerAffinity.Preferred);
+  }catch(err){vscode.window.showErrorMessage(err.message)}
+ }
+ subs.push(vscode.workspace.onDidOpenNotebookDocument(open),vscode.workspace.onDidCloseNotebookDocument(close),
+  vscode.workspace.onDidGrantWorkspaceTrust(()=>vscode.workspace.notebookDocuments.forEach(open)),
+  {dispose(){for(const doc of live.keys())close(doc)}});
+ vscode.workspace.notebookDocuments.forEach(open);
+}

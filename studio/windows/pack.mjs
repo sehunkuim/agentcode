@@ -11,7 +11,7 @@ function copy(src,target,filter){
  fs.mkdirSync(path.dirname(target),{recursive:true});
  fs.cpSync(src,target,{recursive:true,filter});
 }
-for (const f of ['server.mjs','ports.mjs','addons.py','skills.py','chat.mjs','ssh-auth.mjs','backend.mjs','reviews.mjs','rpc.py','files.py','turn.py','agent-lease.py','ssh-terminal.py','client.js','index.html','style.css','package.json','dist/out'])
+for (const f of ['server.mjs','ports.mjs','addons.py','skills.py','chat.mjs','ssh-auth.mjs','backend.mjs','reviews.mjs','rpc.py','files.py','turn.py','agent-lease.py','ssh-terminal.py','ssh-notebook.py','ssh-notebook.mjs','client.js','index.html','style.css','package.json','dist/out'])
  copy(f,path.join(app,f),file=>path.resolve(file)!==path.resolve('dist/out/compat'));
 for(const name of ['extension-host.mjs','ssh-runtime.mjs','ssh-runtime.py'])copy(name,path.join(app,name));
 copy('windows/launch.mjs',path.join(app,'launch.mjs'));

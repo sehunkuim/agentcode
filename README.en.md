@@ -36,6 +36,10 @@ Type `/mcp` in chat to see registered servers and suggested services, or add an 
 
 Codex and Claude Code use their CLI catalogs. Antigravity uses cached marketplace metadata first and queries the [official public catalogs](https://antigravity.google/docs/marketplace/?tab=cli) when the cache is empty. Offline results may be limited. The last regular workspace and each folder's chat layout, split widths and selected agents are remembered when you reopen the app.
 
+## Run notebooks on SSH hosts
+
+Open an `.ipynb` under the SSH workspace. Use **Select Kernel → Remote - SSH (agentcode)** and verify the host and interpreter path. The picker lists remote Python kernels and project `.venv` or `venv` interpreters with ipykernel. If Jupyter is missing, you can approve installation into `~/.agcode/jupyter`. Only run cells in trusted folders. Kernels start on demand over SSH, without an exposed Jupyter web server. Closing a notebook or losing SSH can discard kernel state.
+
 ## Reconnect to SSH tasks
 
 On Linux, an active agent turn can continue for up to 24 hours after the last heartbeat. Reopen the conversation on the same Windows profile to reattach or recover completed output. No permanent daemon or extra TCP port is required. Queued messages and login requests are excluded. Approvals, host restarts and server policies that terminate processes on logout can interrupt work.
