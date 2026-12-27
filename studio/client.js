@@ -2366,14 +2366,9 @@ function canSteer(row){
 	return serverQueue&&agent.value==='codex'&&!row.images&&options&&
 		['mode','model','effort','tier'].every(k=>(row[k]||'')===(options[k]||''));
 }
-async function sendImmediately(row){
-	const id=selected,turn=conversation.at(-1)?.id;
-	if(!busy)return 'next';
-	if(canSteer(row))return 'steer';
-	const ok=await ask('응답을 중단하고 지금 보낼까요?',
-		'현재 작업이 멈춘 뒤 선택한 메시지를 먼저 보냅니다. 이미 변경된 파일은 유지됩니다.',
-		'중단 후 보내기',{scope:active.host+' · '+agents[agent.value],warning:true});
-	return ok&&id===selected&&turn===conversation.at(-1)?.id&&busy?'interrupt':null;
+function immediateAction(row){
+	if(!busy)return undefined;
+	return canSteer(row)?'steer':'interrupt';
 }
 function drawQueue(rows,paused){
 	queueOwner=selected;queued=rows;queuePaused=!!paused;
@@ -2393,10 +2388,9 @@ function drawQueue(rows,paused){
 		label.title=[item.text,item.extra,agents[agent.value],item.model,item.mode].filter(Boolean).join('\n');
 		if(item.images)el('small','첨부 '+item.images,line);
 		if(item.steering||item.interrupting){el('small','전달 중…',line);return;}
-		const now=button(line,'지금 보내기',async()=>{
-			const immediate=await sendImmediately(item);
-			if(immediate&&selected===id)queueAction('queueNow',item.key,immediate==='next'?{}:{immediate});
-		},!busy?'먼저 보내기':canSteer(item)?'현재 응답에 추가로 전달':'현재 응답 중단 여부를 확인한 뒤 먼저 보내기');
+		const now=button(line,'지금 보내기',()=>{
+			if(selected===id)queueAction('queueNow',item.key,{immediate:immediateAction(item)});
+		},!busy?'먼저 보내기':canSteer(item)?'현재 응답에 추가로 전달':'현재 응답을 중단하고 먼저 보내기');
 		now.className='queueNow';
 		iconAction(line,'rename','대기 메시지 수정',async()=>{
 			const text=await ask('대기 메시지 수정','저장할 때까지 원래 전송 순서는 유지됩니다.','저장',{
@@ -5602,8 +5596,6 @@ async function submit(action,regenerate,now=false) {
 				context.path +
 				(context.selection ? ' (lines ' + context.start + '–' + context.end + ')\n' + context.selection : '')
 			: '';
-		const immediate=enqueue&&now?await sendImmediately({...opts,images:attaching.length}):undefined;
-		if(now&&enqueue&&!immediate){pending=false;updateControls();return;}
 		if(!action&&!regenerate)for(const {file} of attaching){
 			images.push(await call('image',{data:new Uint8Array(await file.arrayBuffer()).toBase64()}));
 		}
@@ -5613,7 +5605,8 @@ async function submit(action,regenerate,now=false) {
 		const message=requestText||'첨부한 이미지를 확인해 줘.';
 		if(enqueue){
 			pending=false;
-			queueAction('enqueue',crypto.randomUUID(),{...packet,text:message,extra,immediate:immediate==='next'?undefined:immediate});
+			const immediate=now?immediateAction({...opts,images:images.length}):undefined;
+			queueAction('enqueue',crypto.randomUUID(),{...packet,text:message,extra,immediate});
 		}else {
 			send({...packet,op:'send',id:session,regenerate,action,ref,text:regenerate||action?'':message+extra});
 			follow(true);
