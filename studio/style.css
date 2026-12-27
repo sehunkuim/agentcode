@@ -2640,3 +2640,47 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 .addonForm label{display:grid;gap:5px;font-size:12px;padding:4px 0}
 .addonForm textarea{min-height:78px;resize:vertical}
 .addonActions{justify-content:flex-end;margin-top:8px}
+
+/* Keep command navigation local to the composer even in a split pane. */
+#agents #suggestions.slashPicker:not([hidden]){
+	display:flex;flex-direction:column;overflow:hidden;max-height:min(371px,40dvh);padding:4px;container-type:inline-size;
+	box-shadow:0 4px 16px #0002;border-radius:9px
+}
+#slashOptions{min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#agents #suggestions.slashPicker button{
+	min-width:0;min-height:31px;padding:5px 8px;gap:8px;border-radius:5px;
+	font:inherit;font-size:12px;color:var(--studio-ink);box-sizing:border-box
+}
+#agents #suggestions.slashPicker button[data-focus=true]{
+	background:var(--studio-list-activeSelectionBackground,var(--studio-tint));color:var(--studio-list-activeSelectionForeground,var(--studio-ink))
+}
+#agents #suggestions.slashPicker button>svg,.addonManager button>svg{width:14px;height:14px;flex:none}
+#agents #suggestions.slashPicker button>svg,.slashHelp code,.skillManager strong{color:var(--studio-textLink-foreground,#74c1ff)}
+#agents #suggestions.slashPicker button[data-focus=true] :is(small,svg){color:inherit}
+.slashToken,.slashGroup span,#agents #suggestions.slashPicker small{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slashToken{flex:0 0 min(105px,37%);font:13px Consolas,monospace}
+#agents #suggestions.slashPicker small{flex:1;margin:0;font-family:inherit}
+.slashGroup,.slashKeys{display:flex;align-items:center;color:var(--studio-descriptionForeground,#aaa);font-size:11px}
+.slashGroup{padding:7px 9px 4px;justify-content:space-between;gap:10px}
+.slashGroup:not(:first-child){border-top:1px solid var(--studio-line);margin-top:5px}
+.skillTag{font-size:10px;white-space:nowrap;opacity:.85;border:1px solid var(--studio-line);padding:1px 4px;border-radius:4px}
+.slashKeys{flex:none;border-top:1px solid var(--studio-line);margin-top:3px;padding:6px 5px 2px;gap:12px;flex-wrap:wrap}
+.slashKeys kbd{font:11px 'Segoe UI',sans-serif;padding:0 4px 1px;border:1px solid var(--studio-line);border-radius:4px;margin-right:4px}
+@container (width < 300px){.slashKeys,.skillTag{display:none}}
+#popup:has(.slashHelp){width:min(540px,calc(100vw - 30px));box-sizing:border-box}
+.slashHelp,.skillList{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-height:0}
+.slashHelp>div{max-height:min(545px,59dvh);overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#popup .slashHelp input{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:5px;border:1px solid var(--studio-line);background:var(--studio-input-background,#27282a);color:var(--studio-input-foreground,#ddd)}
+.slashHelp h4{font-size:12px;font-weight:500;margin:9px 5px 4px;color:var(--studio-descriptionForeground,#aaa)}
+#popup .slashHelp button{display:flex;align-items:baseline;gap:9px;text-align:left;margin:0;width:100%;font-size:12px;padding:7px 6px;border-radius:5px}
+#popup .slashHelp button:hover{background:var(--studio-tint)}
+.slashHelp code{min-width:24%;font:13px Consolas,monospace}
+.slashHelp small{margin-left:auto;color:var(--studio-descriptionForeground,#aaa);overflow-wrap:anywhere}
+.addonItem aside{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+#popup .addonItem button.addonRemove:hover{color:var(--studio-errorForeground,#fc9c85)}
+#popup .skillManager .addonForm code{color:var(--studio-descriptionForeground,#aaa);font-size:11px;overflow-wrap:anywhere}
+#popup .skillManager .addonForm textarea{min-height:min(158px,22dvh);line-height:1.6}
+#popup .skillManager .addonItem span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.55}
+
+#agents #suggestions .slashAction .slashToken{flex-basis:min(150px,52%)}
+#popup .skillManager #inventory .addonItem small{display:inline;color:var(--studio-descriptionForeground,#aaa);margin:0 0 0 8px;font-weight:400}

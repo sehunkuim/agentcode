@@ -50,33 +50,143 @@ def _valid(name):
 	return isinstance(name, str) and re.fullmatch(r'[\w][\w.-]{0,127}', name) is not None
 
 
+def _origin(url):
+	if not isinstance(url, str) or re.search(r'[\s\\\x00-\x1f]', url):
+		return None
+	try:
+		parts = urlsplit(url)
+		if parts.scheme not in ('http', 'https') or not parts.hostname:
+			return None
+		host = parts.hostname.encode('idna').decode('ascii')
+		if not re.fullmatch(r'[a-zA-Z0-9_.:-]+', host):
+			return None
+		if ':' in host:
+			host = '[' + host + ']'
+		if parts.port and parts.port != (443 if parts.scheme == 'https' else 80):
+			host += ':' + str(parts.port)
+		return parts.scheme + '://' + host
+	except ValueError:
+		return None
+
+
+def _mcp_item(name, row, scope, removable, disabled=False):
+	disabled = bool(disabled or row.get('disabled') or row.get('enabled') is False)
+	item = dict(name=name, enabled=not disabled, disabled=disabled, scope=scope,
+				removable=bool(removable and scope == 'user'))
+	details = row['transport'] if isinstance(row.get('transport'), dict) else row
+	kind = details.get('type')
+	url = details.get('url') or details.get('serverUrl') or details.get('httpUrl')
+	cmd = details.get('command')
+	if kind in ('http', 'streamable_http', 'sse') or url:
+		item['transport'] = 'sse' if kind == 'sse' else 'http'
+		origin = _origin(url)
+		if origin:
+			item['origin'] = origin
+	elif kind == 'stdio' or cmd:
+		item['transport'] = 'stdio'
+		if isinstance(cmd, str):
+			base = re.split(r'[\\/]', cmd)[-1]
+			if _valid(base) and not re.search(r'(?i)secret|token|password|api[_-]?key|[\w-]{40,}', base):
+				item['command'] = base
+	auth = row.get('auth_status') or row.get('authStatus')
+	if auth in ('unsupported', 'not_logged_in', 'oauth', 'bearer_token', 'authenticated',
+				'unauthenticated', 'logged_in', 'needs_auth', 'connected', 'none'):
+		item['authStatus'] = auth
+	return item
+
+
+def _codex_servers(path):
+	# CLI output alone has no scope. Never infer ownership from the effective
+	# list, or from regex matches in a TOML file. Older Python can still list.
+	try:
+		import tomllib
+		if not path.exists():
+			return {}
+		if path.stat().st_size <= 4 * 1024 * 1024:
+			with path.open('rb') as handle:
+				table = tomllib.load(handle).get('mcp_servers', {})
+			if isinstance(table, dict):
+				return table
+	except (ImportError, OSError, ValueError):
+		pass
+	return None
+
+
+def _codex_mcp(exe, home):
+	rows = _run(exe, ['mcp', 'list', '--json'])
+	if not isinstance(rows, list):
+		raise AddonError('Codex MCP 목록 형식을 확인하세요.')
+	user_path = Path(os.environ.get('CODEX_HOME') or home / '.codex') / 'config.toml'
+	user = _codex_servers(user_path)
+	project = {}
+	ambiguous = False
+	cwd = Path.cwd()
+	for folder in (cwd, *cwd.parents):
+		if folder == home:
+			break
+		path = folder / '.codex' / 'config.toml'
+		if path == user_path:
+			continue
+		servers = _codex_servers(path)
+		if servers is None:
+			ambiguous = True
+		else:
+			project.update(servers)
+	result = []
+	for row in rows:
+		if not isinstance(row, dict) or not _valid(row.get('name')):
+			continue
+		name = row['name']
+		config = (user or {}).get(name)
+		details = row.get('transport')
+		scope = 'unknown'
+		if not ambiguous and isinstance(details, dict):
+			for candidate, value in [('project', project.get(name)), ('user', config)]:
+				if not isinstance(value, dict):
+					continue
+				if ((value.get('url') and value['url'] == details.get('url')) or
+						(value.get('command') and value['command'] == details.get('command') and
+						 value.get('args', []) == details.get('args', []))):
+					scope = candidate
+				break
+		removable = user_path.is_absolute() and not user_path.is_symlink() and name not in project
+		result.append(_mcp_item(name, row, scope, removable))
+	return result
+
+
 def _mcp(agent, exe, home):
 	if agent == 'codex':
-		rows = _run(exe, ['mcp', 'list', '--json'])
-		if not isinstance(rows, list):
-			raise AddonError('Codex MCP 목록 형식을 확인하세요.')
-		return [dict(name=row['name'], enabled=row.get('enabled') is not False)
-			for row in rows if isinstance(row, dict) and _valid(row.get('name'))]
+		return _codex_mcp(exe, home)
 	# Claude's mcp list connects to the servers. Merely opening this panel
 	# must never launch a project's stdio commands or probe its endpoints.
-	servers = {}
+	layers = []
 	disabled = set()
 	if agent == 'claude':
 		root = Path(os.environ.get('CLAUDE_CONFIG_DIR', home / '.claude'))
-		config = _config(root / '.claude.json' if 'CLAUDE_CONFIG_DIR' in os.environ else home / '.claude.json')
-		project = config.get('projects', {}).get(str(Path.cwd()), {})
-		for cfg in (config, _config(Path('.mcp.json')), project):
-			servers.update(cfg.get('mcpServers', {}))
+		current = root / '.claude.json' if 'CLAUDE_CONFIG_DIR' in os.environ else home / '.claude.json'
+		config = _config(current)
+		cwd = Path.cwd()
+		projects = config.get('projects', {})
+		local = projects.get(str(cwd), projects.get(cwd.as_posix(), {}))
+		layers = [('user', config), ('project', _config(cwd / '.mcp.json')), ('local', local)]
+		for cfg in (config, local):
 			disabled.update(cfg.get('disabledMcpServers', []))
 	else:
 		current = home / '.gemini' / 'config' / 'mcp_config.json'
 		if current.exists():
-			servers.update(_config(current).get('mcpServers', {}))
+			layers.append(('user', _config(current)))
 		else:
 			for name in ['antigravity', 'antigravity-cli']:
-				servers.update(_config(home / '.gemini' / name / 'mcp_config.json').get('mcpServers', {}))
-	return [dict(name=k, enabled=not v.get('disabled') and k not in disabled)
-		for k, v in servers.items() if _valid(k) and isinstance(v, dict)]
+				layers.append(('unknown', _config(home / '.gemini' / name / 'mcp_config.json')))
+	servers = {}
+	removable = current.is_absolute() and not current.is_symlink()
+	if agent == 'agy' and any(os.environ.get(key) for key in ('ANTIGRAVITY_GEMINI_DIR', 'ANTIGRAVITY_CONFIG_REL_DIR', 'GEMINI_HOME')):
+		removable = False
+	for scope, cfg in layers:
+		for name, value in cfg.get('mcpServers', {}).items():
+			if _valid(name) and isinstance(value, dict):
+				servers[name] = _mcp_item(name, value, scope, removable, name in disabled)
+	return list(servers.values())
 
 
 def _plugin(row, installed):
@@ -246,6 +356,9 @@ def _plugin_args(agent, addon):
 def addon_request(request, exe):
 	"""Return only UI-safe metadata. Never interpolate errors from CLI output."""
 	try:
+		if request.get('addon', {}).get('kind') == 'skills':
+			import runpy
+			return runpy.run_path(str(Path(__file__).with_name('skills.py')))['skill_request'](request, exe)
 		agent, addon = request['agent'], request['addon']
 		kind, action = addon['kind'], addon['action']
 		if agent not in ('claude', 'codex', 'agy') or kind not in ('plugins', 'mcp'):
@@ -258,6 +371,17 @@ def addon_request(request, exe):
 			if any(item['name'] == addon['name'] for item in _mcp(agent, exe, home)):
 				raise AddonError('이미 등록된 MCP 이름입니다. 다른 이름을 입력하세요.')
 			message = 'MCP 서버를 등록했습니다.'
+		elif kind == 'mcp' and action == 'remove':
+			name = addon.get('name')
+			if not _valid(name):
+				raise AddonError('MCP 서버 이름을 확인하세요.')
+			# Re-read the active profile. Never trust scope or permissions sent
+			# by the UI, especially after switching workspaces or accounts.
+			matches = [row for row in _mcp(agent, exe, home) if row['name'] == name]
+			if len(matches) != 1 or not matches[0]['removable']:
+				raise AddonError('현재 계정의 사용자 설정에서 확인된 MCP 서버만 삭제할 수 있습니다.')
+			args = ['mcp', 'remove'] + (['--scope', 'user'] if agent == 'claude' else []) + [name]
+			message = 'MCP 서버 등록을 삭제했습니다.'
 		elif kind == 'plugins' and action == 'install':
 			args = _plugin_args(agent, addon)
 			message = '플러그인을 설치했습니다.'
@@ -268,6 +392,8 @@ def addon_request(request, exe):
 			result = _list(agent, exe, home, kind)
 		except AddonError:
 			return dict(installed=[], available=[], message=message + ' 목록은 새로고침해 주세요.')
+		if action == 'remove' and any(item['name'] == name and item['scope'] == 'user' for item in result['installed']):
+			return dict(result, error='삭제 후에도 사용자 설정에 서버가 남아 있습니다. CLI 설정을 확인하세요.')
 		result['message'] = message
 		return result
 	except AddonError as error:

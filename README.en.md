@@ -24,7 +24,11 @@ A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local f
 - Review tool activity and changed lines. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
 - Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address.
 
-## Manage MCP servers and plugins
+## Commands, skills, MCP and plugins
+
+Type `/` to browse commands and skills together. Use the arrow keys to select, Tab to complete, and Esc to dismiss. Open `/help` for aliases and arguments. Use `/skills` to filter by source or `/skills new` to create a project skill. Selecting a skill inserts its CLI syntax so you can add instructions before sending. [Command guide and screenshots in Korean](docs/COMMANDS.md)
+
+Type a space after `/mcp` or `/plugins` for subcommands. The MCP list shows configuration scope and transport when available. Removing a server requires a confirmed user-owned entry and explicit approval.
 
 Type `/mcp` in chat to see registered servers and suggested services, or add an HTTP endpoint or stdio command. Type `/plugins` to browse marketplace entries without a search, filter by source or install a specific `name@marketplace`. Review the target host, account and command before confirming. Only install trusted tools. An MCP service may require separate authorization.
 

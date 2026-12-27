@@ -63,9 +63,12 @@ function bridge(host){
   if(generation===1){
    // Only ship the catalog adapter for an explicit manager request. Never
    // accept adapter code or an executable path from the browser.
-   const moduleName=JSON.parse(request).query==='addons'?'addons.py':'rpc.py';
+   const packet=JSON.parse(request);
+   const moduleName=packet.query==='addons'?(packet.addon.kind==='skills'?'skills.py':'addons.py'):'rpc.py';
    const code=fs.readFileSync(path.join(import.meta.dirname,moduleName),'utf8');
-   const init=moduleName==='addons.py'?'_addon_module={"__name__":"agentcode_addons"}\nexec('+JSON.stringify(code)+',_addon_module)':code;
+   const init=moduleName==='rpc.py'?code:
+    '_addon_module={"__name__":"agentcode_addons"}\nexec('+JSON.stringify(code)+',_addon_module)'+
+    (moduleName==='skills.py'?'\n_addon_module["addon_request"]=_addon_module["skill_request"]':'');
    header.adapter=pack(init+'\n'+fs.readFileSync(script,'utf8'));
    header.request=request;
   }
@@ -152,9 +155,9 @@ async function query(r){
  const cfg=invocation(r,'',[],false);
  if(r.op==='addons'){
   const addon=r.addon;
-  if(!addon||!['mcp','plugins'].includes(addon.kind)||
-    !['list',addon.kind==='plugins'?'install':'add'].includes(addon.action)||
-    JSON.stringify(addon).length>16384)throw Error('올바른 등록 정보를 입력하세요.');
+  const allowed={plugins:['list','install'],mcp:['list','add','remove'],skills:['list','create']};
+  if(!addon||!Object.hasOwn(allowed,addon.kind)||!allowed[addon.kind].includes(addon.action)||
+    JSON.stringify(addon).length>(addon.kind==='skills'?140000:16384))throw Error('올바른 등록 정보를 입력하세요.');
   cfg.addon=addon;
   if(addon.action!=='list')catalogCache.delete(key);
  }

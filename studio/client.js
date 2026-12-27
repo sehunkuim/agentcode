@@ -1,4 +1,5 @@
-import {addonManager} from '/out/addon-manager.js';
+import {canSuggest,byToken,visibleCommands,createCommandMenu,skillManager,skillToken} from '/out/slash-menu.js';
+import {addonManager,request as addonRequest} from '/out/addon-manager.js';
 import {installSshOrder} from '/out/ssh-order.js';
 import {workspaceWindow} from '/out/workspace-switch.js';
 import {chatCode} from '/out/chat-code.js';
@@ -1993,7 +1994,7 @@ function renderCatalog(c) {
 	if(agent.value==='agy')refreshModeTitle();
 	shelf?.report(agent.value,shelf.scope().account,c);
 	drawQuota();
-	if ($('inventory')?.dataset.kind==='skills' && $('popup').open) drawInventory($('inventory').dataset.kind);
+	commandMenu.refresh();
 	const picker = $('model');
 	picker.replaceChildren(new Option('Default model', ''));
 	for (const m of c.models) {
@@ -3607,7 +3608,7 @@ function observeSession(session,url){
 				}
 				close();
 				const row=store.find(x=>x.id===id);
-				if(row){row.running=false;drawRail();historyDraw?.();}
+				if(row){row.running=false;drawRail();historyDraw?.();$('runningChats')?.refresh?.();}
 				if(!t?.stopped&&!t?.login)alertSession();
 			},180);
 		};
@@ -4909,7 +4910,6 @@ function connect() {
 				loadFiles = false;
 				pendingSource = null;
 			}
-			if ($('inventory')) $('inventory').textContent = msg.warning;
 			if ($('threads')) $('threads').textContent = msg.warning;
 			return;
 		}
@@ -4966,6 +4966,7 @@ function connect() {
 		}
 		if (msg.list) {
 			store = msg.list;
+			$('runningChats')?.refresh?.();
 			const projects=readProjects();
 			let changed=false;
 			for(const row of store)if(indexProject(projects,row))changed=true;
@@ -5058,6 +5059,7 @@ function connect() {
 		}
 		if (msg.session?.id !== selected || !msg.turn) return;
 		rememberNative(msg.session);
+		if(!msg.session.running)$('runningChats')?.refresh?.();
 		const t = msg.turn,
 			prev = conversation.at(-1);
 		rememberPositions(t,prev);
@@ -5121,122 +5123,117 @@ function template(text) {
 	draft.focus();
 	input();
 }
-const inventoryLabel = { plugins: 'Plugins', mcp: 'MCP servers', skills: 'Skills' };
-function drawInventory(kind) {
-	const view = $('inventory');
-	if (!view) return;
-	view.replaceChildren();
-	const all = catalog[kind];
-	const query = $('inventoryFilter').value.trim().toLowerCase();
-	if (!all) {
-		el('p', '목록을 읽을 수 없습니다. 새로고침을 눌러 다시 조회하세요.', view);
-		return;
+const skillCache=new Map();
+const addonUrl=()=>profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4191':chat.url;
+const addonScope=()=>({...active,agent:agent.value,...shelf.scope()});
+const addonProfile=()=>shelf.scope().account?($('identity')?.textContent?.trim()||'사용자 계정'):'Default';
+const skillKey=()=>JSON.stringify([chatKey(),agent.value]);
+function availableSkills(){
+	const state=skillCache.get(skillKey());
+	if(!state?.items)return catalog.skills||[];
+	const items=new Map(state.items.map(item=>[item.name,item]));
+	// Codex can also report built-in skills that have no workspace file.
+	if(agent.value==='codex')for(const item of catalog.skills||[]){
+		const match=items.get(item.name);
+		if(!match)items.set(item.name,item);
+		else if(item.enabled===false)items.set(item.name,{...match,enabled:false});
 	}
-	const items = all.filter((x) => String(x.name).toLowerCase().includes(query));
-	if (!items.length) el('p', query ? '검색 결과가 없습니다.' : '이 환경에 등록된 항목이 없습니다.', view);
-	for (const item of items) {
-		const row = button(
-			view,
-			item.name,
-			() => {
-				$('popup').close();
-				const token =
-					kind === 'skills' && agent.value === 'codex'
-						? '$' + item.name
-						: kind === 'mcp'
-							? 'MCP 서버 ' + item.name
-							: '플러그인 ' + item.name;
-				template((kind === 'skills' && agent.value !== 'codex' ? '스킬 ' + item.name : token) + ' ');
-			},
-			item.description || '이름을 입력창에 추가',
-		);
-		row.disabled = item.enabled === false;
-		el('small', row.disabled ? 'Disabled' : '＋', row);
-		if (item.description) el('p', item.description, row);
-	}
+	return [...items.values()];
 }
-function inventory(kind) {
-	if(kind!=='skills'){
-		const scope={...active,agent:agent.value,...shelf.scope()};
-		const owner=chatKey();
-		const profile=scope.account?($('identity')?.textContent?.trim()||'사용자 계정'):'Default';
-		const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4191':chat.url;
-		return addonManager({kind,scope,profile,url,cached:catalog[kind],provider:agents[scope.agent],
-			dialog,el,button,icon,ask,close:()=>$('popup').close(),insert:template,
-			changed:items=>{if(owner===chatKey())catalog[kind]=items;}});
+function fetchSkills(force=false,create){
+	const key=skillKey();
+	let state=skillCache.get(key);
+	if(!state){
+		if(skillCache.size>=8)skillCache.delete(skillCache.keys().next().value);
+		skillCache.set(key,state={});
 	}
-	const p = dialog(inventoryLabel[kind] + '  ·  ' + agents[agent.value] + ' / ' + active.host);
-	const bar = el('div', '', p);
-	bar.className = 'filterbar';
-	const search = el('input', '', bar);
-	search.id = 'inventoryFilter';
-	search.placeholder = 'Search ' + inventoryLabel[kind];
-	const view = el('div', '', p);
-	view.id = 'inventory';
-	view.dataset.kind = kind;
-	search.oninput = () => drawInventory(kind);
-	const reload = () => {
-		view.textContent = '불러오는 중…';
-		send({ op: 'catalog', ...active, agent: agent.value, reload: true });
-	};
-	button(bar, 'Refresh', reload);
-	if (catalog[kind]) drawInventory(kind);
-	else reload();
-	search.focus();
+	if(!create){
+		if(state.pending)return state.pending;
+		if(!force&&state.until>Date.now())return state.error?Promise.reject(state.error):Promise.resolve();
+	}
+	const job=addonRequest(addonUrl(),addonScope(),{kind:'skills',action:create?'create':'list',...create})
+		.then(reply=>{
+			if(reply.error)throw Error(reply.error);
+			if(state.pending===job){
+				state.items=reply.installed||[];state.error=null;state.until=Date.now()+60000;
+			}
+			return reply;
+		}).catch(e=>{
+			if(state.pending===job){state.error=e;state.until=Date.now()+10000;}
+			throw e;
+		}).finally(()=>{if(state.pending===job)state.pending=null;});
+	state.pending=job;
+	return job;
 }
-const descriptions = {
-	'/memory':'봇 메모리 편집',
-	'/remember':'봇 메모리 추가',
-	'/accounts':'서버별 계정 선택',
-	'/mcp': 'MCP 서버 목록과 추천 · 직접 등록',
-	'/plugins': '마켓 둘러보기 · 플러그인 설치',
-	'/plugin': '플러그인 조회',
-	'/skills': '사용 가능한 스킬',
-	'/new': '새 대화',
-	'/clear': '대화 화면 비우기',
-	'/changes': '변경 파일 확인',
-	'/diff': 'Git 변경 내용',
-	'/history': '모든 호스트의 대화',
-	'/resume': '이전 대화 이어가기',
-	'/login': '계정 로그인',
-	'/model': '모델 선택',
-	'/effort': '추론 강도',
-	'/permissions': '권한 변경',
-	'/review': '코드 리뷰 요청 작성',
-	'/plan': '읽기 전용 계획 작성',
-	'/context': '현재 파일 또는 선택 영역 첨부',
-	'/ide': '편집기 컨텍스트 첨부',
-	'/status': '현재 세션과 남은 컨텍스트',
-	'/usage': '남은 컨텍스트 확인',
-	'/copy': '마지막 답변 복사',
-	'/mention': '파일 찾기',
-	'/init': 'AGENTS.md 작성 요청 준비',
-	'/theme': '편집기 색 테마',
-	'/subagent': '서브에이전트 수와 작업 지정',
-	'/agent': '에이전트 전환',
-	'/stop': '진행 중인 작업 중지',
-	'/ps': '실행 중인 대화 확인',
-	'/help': '명령어 찾기',
-	'/fast': '응답 속도 선택',
-};
+function inventory(kind,initial=''){
+	const scope=addonScope(),provider=agents[scope.agent],profile=addonProfile();
+	const owner=skillKey(),url=addonUrl();
+	if(kind==='skills'){
+		return skillManager({info:{...scope,provider,profile,folder:basename(active.root)},initial,
+			dialog,el,button,icon,ask,insert:template,open:file=>openSource(file,0,1,[],true),
+			load:fetchSkills,read:availableSkills,save:data=>{
+				if(owner!==skillKey())throw Error('계정이 바뀌었습니다. 목록을 다시 여세요.');
+				if(mode.value==='read')throw Error('읽기 전용에서는 스킬 파일을 만들 수 없습니다.');
+				return fetchSkills(true,data);
+			}});
+	}
+	return addonManager({kind,initial,scope,profile,url,cached:catalog[kind],provider,
+		dialog,el,button,icon,ask,close:()=>$('popup').close(),insert:template,
+		changed:items=>{
+			if(owner!==skillKey())return;
+			catalog[kind]=items;
+			if(kind==='plugins')skillCache.delete(owner);
+		}});
+}
+function runningPanel(){
+	const view=dialog('실행 중인 대화');
+	const list=el('div','',view);list.id='runningChats';
+	function paint(){
+		if(!list.isConnected||!$('popup').open)return;
+		list.replaceChildren();
+		for(const s of store.filter(row=>row.running)){
+			const line=el('div','',list);line.className='projectChat';
+			historyRow(line,s,()=>openHistoryRow(s));
+		}
+		if(!list.childElementCount)el('p','이 계정에서 실행 중인 대화가 없습니다.',list);
+	}
+	list.refresh=paint;
+	paint();if(connected)send({op:'list'});
+}
+const commandsNow=()=>visibleCommands({agent:agent.value,bot:!!shelf?.activeBot(),fast:!$('tier').hidden,peer,busy,selected});
+function handleCommand(item,arg=''){
+	if(!item.skill&&!commandsNow().includes(item)){
+		return notice('현재 에이전트 또는 대화 상태에서 사용할 수 없는 명령입니다.');
+	}
+	if(pending||loadingChat)return notice('메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.');
+	if(item.skill)return template(skillToken(agent.value,item.name)+' ');
+	draft.value='';input();
+	return shortcuts['/'+item.name](arg);
+}
+const commandMenu=createCommandMenu({menu:$('suggestions'),draft,el,button,icon,run:handleCommand,
+	commands:commandsNow,skills:availableSkills,agent:()=>agent.value,provider:()=>agents[agent.value],host:active.host});
+draft.setAttribute('aria-autocomplete','list');
+draft.setAttribute('aria-controls','suggestions');
+const guidanceFile=()=>agent.value==='claude'?'CLAUDE.md':agent.value==='agy'?'GEMINI.md':'AGENTS.md';
 const shortcuts = {
 	'/accounts':()=>shelf.manage(),
 	'/memory':()=>shelf.memory(),
 	'/remember':()=>template('/remember '),
-	'/mcp': () => inventory('mcp'),
-	'/plugins': () => inventory('plugins'),
-	'/skills': () => inventory('skills'),
-	'/plugin': () => inventory('plugins'),
+	'/mcp': query => inventory('mcp',query),
+	'/plugins': query => inventory('plugins',query),
+	'/skills': query => inventory('skills',query),
 	'/status': showStatus,
 	'/usage': showStatus,
-	'/diff': review,
-	'/ide': () => $('context').click(),
 	'/mention': () => template('@'),
 	'/theme': () => execute('workbench.action.selectTheme'),
 	'/subagent': delegateTask,
 	'/agent': () => openComposerMenu('agent'),
-	'/clear': reset,
-	'/ps': historyPanel,
+	'/ps': runningPanel,
+	'/projects':()=>openRail(true),
+	'/split':()=>$('splitChat').click(),
+	'/rename':()=>{const s=currentSession();if(s)renameSession(s);else notice('먼저 대화를 시작하세요.');},
+	'/ports':()=>execute('~remote.forwardedPorts.focus'),
+	'/terminal':()=>execute('workbench.action.terminal.focus'),
 	'/stop': () => (busy ? stopAgent.click() : notice('실행 중인 작업이 없습니다.')),
 	'/copy': async () => {
 		const last = conversation.findLast((t) => t.answer);
@@ -5245,8 +5242,8 @@ const shortcuts = {
 		notice('Copied');
 	},
 	'/init': () =>
-		template('이 저장소의 구조와 빌드·테스트 방법을 확인하고 AGENTS.md를 작성해 줘. 기존 지침은 보존해 줘.'),
-	'/help': () => template('/'),
+		template('이 저장소의 구조와 빌드·테스트 방법을 확인하고 '+guidanceFile()+' 지침을 작성해 줘. 기존 지침은 보존해 줘.'),
+	'/help': () => commandMenu.help(dialog('명령어 안내  ·  '+agents[agent.value])),
 	'/fast': () => {
 		if ($('tier').hidden) return notice('이 모델은 속도 선택을 지원하지 않습니다.');
 		openComposerMenu('tier');
@@ -5255,14 +5252,14 @@ const shortcuts = {
 	'/changes': review,
 	'/history': historyPanel,
 	'/resume': requestThreads,
-	'/login': () => submit('login'),
+	'/login': () => busy?notice('응답이 끝난 뒤 로그인하세요.'):submit('login'),
 	'/model': () => openComposerMenu('model'),
 	'/effort': () => openComposerMenu('effort'),
 	'/permissions': () => openComposerMenu('mode'),
-	'/review': () => template('현재 작업 트리의 변경 사항을 검토하고 문제를 파일 및 줄 번호와 함께 설명해 줘.'),
-	'/plan': () => {
+	'/review': scope => template((scope||'현재 작업 트리의 변경 사항')+' 검토 후 문제를 파일 및 줄 번호와 함께 설명해 줘.'),
+	'/plan': objective => {
 		setMode('read');savePrefs();
-		template('코드를 변경하지 말고 구현 계획을 작성해 줘. ');
+		template('코드를 변경하지 말고 구현 계획을 작성해 줘. '+objective);
 	},
 	'/context': () => $('context').click(),
 };
@@ -5292,7 +5289,20 @@ function input(event) {
 	const menu = $('suggestions');
 	const value=draft.value;
 	const mention=value.includes('@') && value.match(/(?:^|\s)@([^\s]*)$/);
-	const slash=value[0]==='/' && !/\s/.test(value);
+	const slash=canSuggest(value,agent.value);
+	if(slash&&!event?.isComposing){
+		if(event)commandMenu.hide();
+		commandMenu.draw(value);
+		const owner=skillKey();
+		const state=skillCache.get(owner);
+		if(connected&&!state?.pending&&!(state?.until>Date.now())){
+			fetchSkills().then(()=>{
+				if(owner===skillKey())commandMenu.refresh();
+			}).catch(()=>{ /* /skills displays the error with a retry control. */ });
+		}
+		return;
+	}
+	if(menu.classList.contains('slashPicker'))commandMenu.hide();
 	if(!mention && !slash && menu.hidden && !menu.childElementCount)return;
 	menuCursor = -1;
 	if(menu.childElementCount)menu.replaceChildren();
@@ -5315,21 +5325,6 @@ function input(event) {
 			});
 		}
 	}
-	if (slash) {
-		const query = draft.value.slice(1).toLowerCase();
-		for (const [name, fn] of Object.entries(shortcuts)) {
-			if(name==='/subagent'&&agent.value==='agy')continue;
-			if (name === '/fast' && $('tier').hidden) continue;
-			if (name === '/plugin' && query !== 'plugin') continue;
-			if (query && !name.includes(query) && !descriptions[name].includes(query)) continue;
-			const row = button(menu, name, () => {
-				draft.value = '';
-				input();
-				fn();
-			});
-			el('small', descriptions[name], row);
-		}
-	}
 	menu.hidden = !menu.childElementCount;
 }
 // The editor's global keybinding service must not dispatch textarea edits.
@@ -5346,8 +5341,13 @@ function noteDraftTyping(){
 draft.addEventListener('compositionstart',noteDraftTyping);
 draft.addEventListener('blur',()=>{window.top.agentcodeTypingUntil=0;});
 draft.oninput=event=>{noteDraftTyping();input(event);};
+draft.addEventListener('compositionend',()=>{if(/^[/$]/.test(draft.value))input({});});
+document.addEventListener('pointerdown',e=>{
+	if(!e.target.closest('#suggestions,#draft')&&($('suggestions').classList.contains('slashPicker')||$('suggestions').hidden))commandMenu.hide();
+},true);
 draft.onkeydown = (e) => {
-	if (!e.isComposing && !$('suggestions').hidden) {
+	if(e.isComposing||e.keyCode===229||commandMenu.keydown(e))return;
+	if (!$('suggestions').hidden&&!$('suggestions').classList.contains('slashPicker')) {
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 			e.preventDefault();
 			highlightCommand(
@@ -5368,7 +5368,7 @@ draft.onkeydown = (e) => {
 		e.preventDefault();
 		if(!e.repeat)submit(undefined,undefined,e.ctrlKey||e.metaKey);
 	}
-	if (e.key === 'Escape') $('suggestions').hidden = true;
+	if (e.key === 'Escape') commandMenu.hide();
 };
 function clearImages() {
 	for (const { url } of uploads) URL.revokeObjectURL(url);
@@ -5555,10 +5555,12 @@ async function submit(action,regenerate,now=false) {
 		if(await shelf.remember(text.slice(10))){draft.value='';input();}
 		return;
 	}
-	if (!regenerate&&!action && Object.hasOwn(shortcuts, text)) {
-		draft.value = '';
-		input();
-		return shortcuts[text]();
+	if(!regenerate&&!action&&text.startsWith('/')){
+		const [token]=text.split(/\s/,1);
+		const command=byToken.get(token.toLowerCase());
+		const arg=text.slice(token.length).trim();
+		if(command&&(!arg||['mcp','plugins','skills','review','plan'].includes(command.name)))
+			return handleCommand(command,arg);
 	}
 	if (busy&&(action||regenerate))return notice('현재 응답이 끝난 뒤 사용할 수 있습니다.');
 	const enqueue=!!selected&&!action&&!regenerate&&(busy||queued.length>0);

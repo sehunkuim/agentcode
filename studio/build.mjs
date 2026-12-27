@@ -5,7 +5,7 @@ process.chdir(import.meta.dirname);
 await import('./build-diagram.mjs');
 const src='dist/compatible/src';
 fs.mkdirSync('dist/out',{recursive:true});
-for(const file of ['addon-manager.js','workspace-switch.js','bots.js','chat-layout.js','activity.js','chat-code.js','ssh-login.js','ssh-order.js']) fs.copyFileSync(file,'dist/out/'+file);
+for(const file of ['slash-menu.js','addon-manager.js','workspace-switch.js','bots.js','chat-layout.js','activity.js','chat-code.js','ssh-login.js','ssh-order.js']) fs.copyFileSync(file,'dist/out/'+file);
 fs.cpSync('remote-ssh','dist/out/remote-ssh',{recursive:true});
 // Ship the terminal's optional addons alongside the workbench for both desktop and web.
 for(const name of fs.readdirSync('node_modules/@xterm').filter(n=>n.startsWith('addon-'))){
