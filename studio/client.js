@@ -5562,15 +5562,15 @@ $('agents').ondrop = (e) => {
 	e.preventDefault();
 	Array.from(e.dataTransfer.files).forEach(image);
 };
-function signIn(device=false){
+function signIn(device=false,target){
 	if($('decision'))return;
-	const provider=agent.value,claude=provider==='claude',agy=provider==='agy',paste=claude||agy,scope=shelf.scope();
+	const provider=target?.provider??agent.value,claude=provider==='claude',agy=provider==='agy',paste=claude||agy,scope=target??shelf.scope();
 	const box=el('dialog','',document.body);
 	box.id='decision';box.className='cliLogin';box.lang='ko';
 	box.setAttribute('aria-labelledby','loginTitle');
 	const title=el('h2',agents[provider]+' 로그인',box);title.id='loginTitle';
 	const logo=el('img','',title);logo.src=window.agentIcons[provider];logo.alt='';title.prepend(logo);
-	el('div',active.host+'  ·  '+shelf.accountState().name,box).className='loginScope';
+	el('div',active.host+'  ·  '+(target?.name??shelf.accountState().name),box).className='loginScope';
 	const content=el('div','',box);
 	el('p',agy?'브라우저에서 사용할 Google 계정을 선택한 뒤 인증 코드 또는 돌아온 주소 전체를 붙여넣으세요.':claude?'브라우저에서 로그인한 뒤 인증 코드가 나오면 # 앞뒤를 모두 복사해 아래에 붙여넣으세요.':
 		device||active.host!=='Local'?'아래 기기 코드를 복사하고 브라우저에서 입력하세요. 승인하면 자동으로 연결됩니다.':'브라우저에서 로그인을 완료하면 자동으로 연결됩니다.',content);
@@ -5599,7 +5599,7 @@ function signIn(device=false){
 	const ws=new WebSocket(endpoint);
 	let sent=false,done=false;
 	function retry(asDevice=device){
-		box.close();box.remove();signIn(asDevice);
+		box.close();box.remove();signIn(asDevice,target);
 	}
 	if(!paste&&active.host==='Local'&&!device)button(content,'기기 코드로 로그인',()=>retry(true));
 	function clear(){
@@ -5611,7 +5611,8 @@ function signIn(device=false){
 		status.textContent=message;status.dataset.state=ok?'ok':'error';
 		accept.hidden=ok;accept.disabled=false;accept.textContent='다시 시도';accept.onclick=()=>retry();
 		cancel.textContent='닫기';cancel.focus();
-		if(ok&&provider===agent.value&&scope.account===shelf.scope().account)loadCatalog(true);
+		if(ok&&target)target.onSuccess();
+		else if(ok&&provider===agent.value&&scope.account===shelf.scope().account)loadCatalog(true);
 		ws.close();
 	}
 	function invalid(message){
@@ -5802,7 +5803,8 @@ shelf=createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,button,noti
 		return true;
 	},
 	changed:changeIdentity,showChat:()=>setChat(true),
-	login:()=>{
+	login:target=>{
+		if(target)return signIn(false,target);
 		if(['codex','claude','agy'].includes(agent.value))signIn();
 		else if(connected&&!loadingChat)submit('login');
 		else loginPending=true;

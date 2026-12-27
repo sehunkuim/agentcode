@@ -334,8 +334,14 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 		}
 		function allowAccountChange(){
 			if(!accountBusy()&&canSwitch('account'))return true;
-			feedback('진행 중인 요청이 끝나면 계정을 전환하거나 Sign in을 누르세요.');
+			feedback('진행 중인 요청이 끝나면 계정을 전환하거나 현재 계정에 다시 로그인할 수 있습니다.');
 			return false;
+		}
+		function signInProfile(id){
+			const account=profiles(active.host,provider).find(a=>a.id===id);
+			if(!account)return;
+			$('popup').close();
+			login({provider,account:id,name:account.name,onSuccess:()=>inspect(provider,id,true)});
 		}
 		function pick(id){
 			if(id!==profile||provider!==agent.value){
@@ -367,6 +373,7 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 			b.disabled=!!current&&(provider!==agent.value||!chosen);
 			row.classList.toggle('switchable',!b.disabled);
 			if(!current||!b.disabled)button(top,'Sign in',()=>{
+				if(provider==='agy'&&a.id&&!activeHere)return signInProfile(a.id);
 				if(!allowAccountChange())return;
 				if(pick(a.id))login();
 			});
@@ -396,13 +403,11 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 		else if(supports(provider))button(group,'+ Add account',async()=>{
 			const id=await addAccount(active.host,provider,feedback);
 			if(!id||!group.isConnected)return;
+			if(provider==='agy')return signInProfile(id);
 			if(accountBusy())return manage(provider,'계정을 추가했습니다. 현재 작업이 끝나면 새 계정에서 Sign in을 눌러 주세요.');
-			if(pick(id)){
-				if(provider==='agy')login();
-				else manage(provider);
-			}
+			if(pick(id))manage(provider);
 		}).id='addAccount';
-		if(provider==='agy')el('small','Antigravity CLI는 서버 기본 계정입니다. 추가 계정은 Sign in으로 로그인하세요. 인증 정보는 서버의 계정별 폴더에 파일로 저장됩니다.',group);
+		if(provider==='agy')el('small','Antigravity CLI는 서버 기본 계정입니다. 계정을 추가해도 현재 대화의 계정은 유지됩니다. 인증 정보는 서버의 계정별 폴더에 파일로 저장됩니다.',group);
 		else el('small','잔여 한도와 갱신 시각입니다. 새 계정은 Sign in으로 로그인하세요. 인증 정보는 해당 서버의 CLI에 저장됩니다.',group);
 		paint();
 		if(message)feedback(message);

@@ -5,7 +5,8 @@ const browser=await chromium.launch({channel:'chrome'});
 const page=await browser.newPage({viewport:{width:1350,height:800}});
 const errors=[],logins=[];
 const host='demo-ssh',root='/sandbox';
-const fixture={host,root,agent:'codex',id:'busy',title:'Test',running:true};
+const agent=process.argv.includes('--agy')?'agy':'codex';
+const fixture={host,root,agent,id:'busy',title:'Test',running:true};
 const turn={id:'fixture',prompt:'work',time:Date.now(),answer:'start',changes:[],activities:{}};
 let relay;
 try {
@@ -27,7 +28,7 @@ try {
    logins.push(req);
    send({url:'https://accounts.google.com/fixture'});
   }
-  if(req.op==='code')send({status:'grantRejected'});
+  if(req.op==='code')send({status:logins.length===1?'success':'grantRejected'});
   if(req.op==='list')send({profiles:true,list:[]});
   if(req.op==='get'){relay=send;send({history:{...fixture,turns:[turn]}});}
   if(req.op==='catalog')send({agent:req.agent,catalog:{models:[],identity:{signedIn:false}}});
@@ -44,19 +45,18 @@ try {
  };
  await open();
  await add('One');
- await page.locator('#accountPanel [role=status]').filter({hasText:'계정을 추가했습니다'}).waitFor();
- await page.locator('.accountCard').filter({hasText:'One'}).getByText('Sign in').click();
- await page.locator('#accountPanel [role=status]').filter({hasText:'진행 중인 요청'}).waitFor();
- assert.equal(await page.inputValue('#agent'),'codex');
- assert.equal(logins.length,0);
- assert(await page.isVisible('#turn-fixture'));
- console.log('PASS add while busy without interrupting the live session');
- relay({session:{...fixture,running:false},turn:{...turn,answer:'done'}});
- await page.waitForFunction(()=>document.querySelector('#turn-fixture').textContent.includes('done'));
- await page.locator('.accountCard').filter({hasText:'One'}).getByText('Sign in').click();
  await page.waitForSelector('#decision.cliLogin a:visible');
+ assert.equal(logins.length,1);
+ assert.equal(await page.inputValue('#agent'),agent);
+ assert.match(await page.textContent('.loginScope'),/One/);
+ await page.fill('#decision input','fake-code-123');
+ await page.click('#decisionAccept');
+ await page.waitForSelector('#decision .loginStatus[data-state=ok]');
  await page.keyboard.press('Escape');
  await page.waitForSelector('#decision',{state:'detached'});
+ assert.equal(await page.inputValue('#agent'),agent);
+ assert(await page.isVisible('#turn-fixture'));
+ console.log('PASS independent sign-in during a running '+agent+' turn');
  await open();
  await add('Two');
  await page.waitForSelector('#decision.cliLogin a:visible');
@@ -81,6 +81,11 @@ try {
  assert.equal(logins.length,4);
  assert.equal(logins.at(-1).account,saved[1].id);
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage['agentcode.accounts']).length),2);
+ await page.keyboard.press('Escape');
+ await page.waitForSelector('#decision',{state:'detached'});
+ relay({session:{...fixture,running:false},turn:{...turn,answer:'done'}});
+ await page.waitForFunction(()=>document.querySelector('#turn-fixture')?.textContent.includes('done'));
+ assert.equal(await page.inputValue('#agent'),agent);
  assert.deepEqual(errors,[]);
  console.log('PASS new account sign-in, cancel, duplicate feedback, retry on original profile');
 } finally {await browser.close();}
