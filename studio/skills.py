@@ -90,7 +90,7 @@ def _meta(text):
 		if line.rstrip() in ('---', '...'):
 			return out
 		key, sep, value = line.partition(':')
-		if not sep or key not in ('name','description','argument-hint','user-invocable','enabled','hidden'):
+		if not sep or key not in ('name','description','argument-hint','user-invocable','disable-slash-command','enabled','hidden'):
 			continue
 		value = value.strip()
 		if value in ('>', '>-', '>+', '|', '|-', '|+'):
@@ -208,6 +208,8 @@ def _discover(agent, home):
 		directory = file.parent
 		meta = _meta(_read(file))
 		if meta is None or meta.get('user-invocable','').lower() == 'false' or meta.get('hidden','').lower() == 'true':
+			continue
+		if agent == 'agy' and meta.get('disable-slash-command','').lower() == 'true':
 			continue
 		name = file.stem if legacy else directory.name if agent == 'claude' else meta.get('name') or directory.name
 		if not re.fullmatch(r'[\w][\w.-]{0,99}', name):

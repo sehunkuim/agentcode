@@ -19,6 +19,7 @@
 - `/skills new test-review`로 이름, 설명, 지침을 작성합니다. 만들기 전에 파일 경로를 확인하세요. Claude Code는 `.claude/skills/test-review/SKILL.md`, Codex와 Antigravity는 `.agents/skills/test-review/SKILL.md`를 만듭니다. 기존 폴더를 덮어쓰지 않습니다. 읽기 전용 대화에서는 생성할 수 없습니다.
 - **사용**을 누른 뒤 구체적인 요청을 덧붙여 전송하세요. 예를 들어 Codex에서 `$test-review 로그인 변경 사항을 검토해 줘`를 사용합니다. 다른 두 CLI에서는 `/test-review`를 사용합니다. CLI 버전과 실행 방식에 따라 실제 호출 지원 범위가 다릅니다.
 - Claude Code의 기존 `.claude/commands/*.md`와 한 단계 아래의 명령도 찾아봅니다. 같은 이름이 있으면 스킬을 우선합니다. 비활성 항목은 선택할 수 없습니다.
+- Antigravity에서 [`disable-slash-command: true`로 설정한 스킬](https://antigravity.google/docs/slash-commands/)은 메뉴와 검색 결과에서 제외합니다.
 
 ![스킬 출처와 설명, 원본 파일 열기, 사용 버튼](images/skill-ui.png)
 

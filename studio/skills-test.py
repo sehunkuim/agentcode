@@ -83,6 +83,12 @@ class SkillTest(unittest.TestCase):
 		self.assertNotIn('PRIVATE_BODY',str(rows))
 		self.assertFalse(self.request('agy')['installed'])
 
+	def test_antigravity_internal_skill(self):
+		self.write('.agents/skills/hidden','disable-slash-command: true')
+		self.write('.agents/skills/public','disable-slash-command: false')
+		self.assertEqual([s['name'] for s in self.request('agy')['installed']],['public'])
+		self.assertEqual([s['name'] for s in self.request('codex')['installed']],['hidden','public'])
+
 	def test_override(self):
 		self.write('.claude/skills/internal','description: hidden')
 		Path('.claude/settings.json').write_text(json.dumps({'skillOverrides':{'internal':'off'}}))
