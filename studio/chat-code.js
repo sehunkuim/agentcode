@@ -88,9 +88,14 @@ export function chatCode(pre,settled,{execute,colorsFor,notice,icon}){
    ready=true;
    const lines=text.split('\n');
    if(lines.length>1800)return;
-   colorsFor(file,lines,id).then(styles=>{
-    if(!disposed&&!code.contains(window.getSelection()?.anchorNode))colorize(code,lines,styles);
-   }).catch(()=>{ /* Keep the original code for unsupported grammars. */ });
+   let revision=0;
+   panel.refreshTokens=()=>{
+    const current=++revision;
+    colorsFor(file,lines,id).then(styles=>{
+     if(!disposed&&current===revision&&!code.contains(window.getSelection()?.anchorNode))colorize(code,lines,styles);
+    }).catch(()=>{ /* Keep the original code for unsupported grammars. */ });
+   };
+   panel.refreshTokens();
   };
  }
  action('편집기에서 열기','rename',async()=>{

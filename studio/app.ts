@@ -17,7 +17,8 @@ import { IWorkingCopyService } from '../src/vs/workbench/services/workingCopy/co
 import { ITerminalService } from '../src/vs/workbench/contrib/terminal/browser/terminal.js';
 import { IViewsService } from '../src/vs/workbench/services/views/common/viewsService.js';
 import { TERMINAL_VIEW_ID } from '../src/vs/workbench/contrib/terminal/common/terminal.js';
-import { IThemeService } from '../src/vs/platform/theme/common/themeService.js';
+import { IWorkbenchThemeService } from '../src/vs/workbench/services/themes/common/workbenchThemeService.js';
+import { IConfigurationService } from '../src/vs/platform/configuration/common/configuration.js';
 import { IFileService } from '../src/vs/platform/files/common/files.js';
 import { ITextFileService, type ITextFileEditorModel } from '../src/vs/workbench/services/textfile/common/textfiles.js';
 import { renderMarkdown } from '../src/vs/base/browser/markdownRenderer.js';
@@ -344,7 +345,19 @@ async function bindStudioChat(toggle: (open?: boolean) => void, chooseFolder: ()
 				});
 			});
 		}
-		const themes = accessor.get(IThemeService);
+		const themes = accessor.get(IWorkbenchThemeService);
+		const config = accessor.get(IConfigurationService);
+		const hasFolderTheme = () => {
+			const setting = config.inspect('workbench.colorTheme');
+			return !!(setting.workspaceValue || setting.workspaceFolderValue);
+		};
+		// SSH workbenches can be restored from already-running frames. Adopt the
+		// foreground selection on return without rewriting workspace settings.
+		CommandsRegistry.registerCommand('studio.followTheme', async (_, id: string) => {
+			if (id && id !== themes.getColorTheme().id && !hasFolderTheme()) {
+				await themes.setColorTheme(id, undefined);
+			}
+		});
 		const applyTheme = () => {
 			const theme = themes.getColorTheme();
 			const root = document.documentElement;
@@ -357,16 +370,29 @@ async function bindStudioChat(toggle: (open?: boolean) => void, chooseFolder: ()
 				'textLink.foreground','textCodeBlock.background','editorWidget.background','editorWidget.foreground',
 				'editorWidget.border','widget.shadow','gitDecoration.addedResourceForeground','gitDecoration.deletedResourceForeground',
 				'diffEditor.insertedLineBackground','diffEditor.removedLineBackground','editorWarning.foreground',
-				'editorError.foreground','titleBar.activeBackground','titleBar.activeForeground']) {
+				'editorError.foreground','titleBar.activeBackground','titleBar.activeForeground',
+				'input.placeholderForeground','textLink.activeForeground','list.inactiveSelectionBackground',
+				'list.inactiveSelectionForeground','errorForeground','charts.blue','textPreformat.foreground',
+				'textPreformat.background','disabledForeground','sideBarTitle.foreground','editorLineNumber.foreground']) {
 				const key = '--studio-' + name.replaceAll('.', '-');
 				const color = theme.getColor(name);
 				if (color) root.style.setProperty(key, color.toString());
 				else root.style.removeProperty(key);
 			}
-			window.dispatchEvent(new Event('studioTheme'));
+			const chatFont = config.getValue<string>('chat.fontFamily');
+			const font = getComputedStyle(document.querySelector('.monaco-workbench') || root).fontFamily;
+			root.style.setProperty('--studio-ui-font', font);
+			root.style.setProperty('--studio-chat-font', chatFont && chatFont !== 'default' ? chatFont : font);
+			root.style.setProperty('--studio-chat-size', (config.getValue<number>('chat.fontSize') || 13) + 'px');
+			root.style.setProperty('--studio-editor-font-family', config.getValue<string>('editor.fontFamily') || 'Consolas, monospace');
+			root.style.setProperty('--studio-editor-font-size', (config.getValue<number>('editor.fontSize') || 14) + 'px');
+			window.dispatchEvent(new CustomEvent('studioTheme', { detail: { id: theme.id, folder: hasFolderTheme() } }));
 		};
 		applyTheme();
 		themes.onDidColorThemeChange(applyTheme);
+		config.onDidChangeConfiguration(e => {
+			if (['chat.fontFamily','chat.fontSize','editor.fontFamily','editor.fontSize'].some(k => e.affectsConfiguration(k))) applyTheme();
+		});
 		accessor.get(IContextKeyService).createKey('studio.embedded', true).set(true);
 		OpenFolderWorkspaceSupportContext.bindTo(accessor.get(IContextKeyService)).set(true);
 		// Native saves bypass the virtual filesystem used by SSH.

@@ -40,10 +40,15 @@ export function chatLayout(context) {
  function theme(){
   const root=frame.contentDocument?.documentElement;
   if(!root)return;
-  for(const name of document.documentElement.style){
-   if(name.startsWith('--studio-')||name==='color-scheme')
-    root.style.setProperty(name,document.documentElement.style.getPropertyValue(name));
+  const from=document.documentElement.style;
+  for(const name of Array.from(root.style)){
+   if(name.startsWith('--studio-')&&!from.getPropertyValue(name))root.style.removeProperty(name);
   }
+  for(const name of from){
+   if(name.startsWith('--studio-')||name==='color-scheme')root.style.setProperty(name,from.getPropertyValue(name));
+  }
+  const win=frame.contentWindow;
+  win.dispatchEvent(new win.Event('studioTheme'));
  }
  window.addEventListener('studioTheme',theme);
  let resizing=false,notifying=false;

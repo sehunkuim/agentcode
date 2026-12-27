@@ -178,7 +178,10 @@ function syncCaption(){
 	const bg=color(style.backgroundColor),fg=color(style.color);
 	if(bg!==null&&fg!==null)window.top.chrome.webview.postMessage('agentcode.caption:'+bg+':'+fg);
 }
-window.addEventListener('studioTheme',()=>requestAnimationFrame(syncCaption));
+window.addEventListener('studioTheme',event=>{
+	if(!peer&&foreground()&&event.detail?.id&&!event.detail.folder)pool.themeId=event.detail.id;
+	requestAnimationFrame(syncCaption);
+});
 window.addEventListener('focus',()=>requestAnimationFrame(syncCaption));
 let shelf, syncComposer;
 const call = async (op, args = {}) => {
@@ -421,7 +424,8 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 			localStorage.folders = JSON.stringify(recent);
 		}
 		pool.show(entry,id,botId);
-		if(historyTarget)entry.api.openHistory(historyTarget);
+		if(historyTarget?.file)entry.api.openFile(historyTarget.file,historyTarget.line,historyTarget.column);
+		else if(historyTarget)entry.api.openHistory(historyTarget);
 		afterCheck?.();
 	} catch (e) {
 		if (!valid() || e.name === 'AbortError') return;
@@ -2208,7 +2212,7 @@ function renderEvents(t, wrap, old, working, expanded) {
 		const files=t.changes.filter(c=>c.patch&&/\.(pyi?|[cm]?[jt]sx?|sh|bash|rs|go|java|c|cpp|h|cu|rb|cs|swift)$/i.test(c.file));
 		if(files.length)visible={...t,activities:files.map(c=>({id:'checkpoint:'+c.file,type:'fileChange',status:'completed',files:[c.file]}))};
 	}
-	timeline(visible,wrap,old,working,{el,icon,openSource,root:active.root,diffRows,lineStats,recoverEdits,expanded});
+	timeline(visible,wrap,old,working,{el,icon,openSource,openActivityPath,root:active.root,diffRows,lineStats,recoverEdits,expanded});
 }
 function renderApprovals(t,wrap,old,working){
 	for (const approval of Object.values(t.approvals || {})) {
@@ -2497,6 +2501,34 @@ function updateControls() {
 					: '';
 	$('state').classList.toggle('resumed',Boolean(connected&&!loadingChat&&!pending&&!busy&&ref));
 	updateMeter();
+}
+// Resolve incomplete CLI paths only when the user clicks a file. An
+// external absolute path never silently falls back to a local namesake.
+async function openActivityPath({file,start:line,column,outside}){
+	if(outside){
+		const index=file.lastIndexOf('/');
+		const root=file.slice(0,index)||'/';
+		if(index<=0||/^[A-Za-z]:$/.test(root)||file.startsWith('//')||
+			(active.host!=='Local'&&!file.startsWith('/')))return notice('현재 작업 폴더에서 열 수 없는 경로입니다 · '+file);
+		if(!await ask('다른 폴더의 파일 열기',file+'\n\n같은 호스트에서 이 파일의 상위 폴더를 작업공간으로 엽니다. 현재 대화는 기존 폴더에 남습니다.',
+			'폴더에서 열기',{scope:active.host+' · '+root})||!foreground())return;
+		return (peer?.open||open)({host:active.host,root},null,null,undefined,{file:file.slice(index+1),line,column});
+	}
+	const paths=new Set();
+	const add=path=>{
+		if(typeof path!=='string'||path.startsWith('/')||path.includes('\\')||path.includes(':')||path.split('/').includes('..'))return;
+		if(path===file||path.endsWith('/'+file))paths.add(path);
+	};
+	for(const path of files||[])add(path);
+	for(const row of pendingReviews)if(!row.deleted)add(row.file);
+	try{
+		const found=await call('findSource',{name:file,environment:true});
+		if(Array.isArray(found))found.forEach(add);
+	}catch{/* Older hosts may only have a file index. */}
+	if(!foreground())return;
+	if(paths.size===1)return openSource([...paths][0],line,column,[],true);
+	if(paths.size>1)return chooseSource(file,[...paths],line,column);
+	return notice('작업 폴더에서 파일을 찾을 수 없습니다 · '+file);
 }
 let pendingSource;
 async function openSource(file, line=0, column=1, hints=[], exact=false) {
@@ -3020,6 +3052,16 @@ function markdown(parent,text,settled){
 }
 let undoRequest;
 const tokenCache = new Map();
+let colorRevision=0,repaintTimer;
+window.addEventListener('studioTheme',()=>{
+	tokenCache.clear();
+	colorRevision++;
+	clearTimeout(repaintTimer);
+	// Theme pickers send rapid previews. Recolor settled blocks in place.
+	repaintTimer=setTimeout(()=>{
+		for(const el of document.querySelectorAll('#agents .chatCode, #agents .codePatch, #popup .codePatch'))el.refreshTokens?.();
+	},100);
+});
 function colorsFor(file, lines, language) {
 	const key = (language||'')+'\0'+file + '\0' + lines.join('\n');
 	if (!tokenCache.has(key)) {
@@ -3121,34 +3163,38 @@ function diffRows(container, file, lines, deleted = false) {
 			if (p + s > 1) for (const r of [a, b]) r.range = [p, r.text.length - s];
 		}
 	}
-	for (const removed of [true, false]) {
-		const side = rows.filter((r) => (removed ? !r.added : !r.removed));
-		if (!side.length) continue;
-		colorsFor(
-			file,
-			side.map((r) => r.text),
-		).then((tokens) => {
-			if (!container.isConnected) return;
-			side.forEach((r, i) => {
-				if (removed && !r.removed) return;
-				const spans = tokens?.[i]?.length ? tokens[i] : [{ from: 0 }];
-				const frag = document.createDocumentFragment();
-				spans.forEach((tok, j) => {
-					const end = spans[j + 1]?.from ?? r.text.length;
-					const cuts = [tok.from, ...(r.range || []).filter((x) => x > tok.from && x < end), end];
-					for (let k = 1; k < cuts.length; k++) {
-						const span = el('span', r.text.slice(cuts[k - 1], cuts[k]), frag);
-						if (tok.color) span.style.color = tok.color;
-						if (tok.style & 1) span.style.fontStyle = 'italic';
-						if (tok.style & 2) span.style.fontWeight = 'bold';
-						if (r.range && cuts[k - 1] >= r.range[0] && cuts[k - 1] < r.range[1])
-							span.className = 'wordChange';
-					}
+	container.refreshTokens=()=>{
+		const revision=colorRevision;
+		for (const removed of [true, false]) {
+			const side = rows.filter((r) => (removed ? !r.added : !r.removed));
+			if (!side.length) continue;
+			colorsFor(
+				file,
+				side.map((r) => r.text),
+			).then((tokens) => {
+				if (!container.isConnected || revision!==colorRevision) return;
+				side.forEach((r, i) => {
+					if (removed && !r.removed) return;
+					const spans = tokens?.[i]?.length ? tokens[i] : [{ from: 0 }];
+					const frag = document.createDocumentFragment();
+					spans.forEach((tok, j) => {
+						const end = spans[j + 1]?.from ?? r.text.length;
+						const cuts = [tok.from, ...(r.range || []).filter((x) => x > tok.from && x < end), end];
+						for (let k = 1; k < cuts.length; k++) {
+							const span = el('span', r.text.slice(cuts[k - 1], cuts[k]), frag);
+							if (tok.color) span.style.color = tok.color;
+							if (tok.style & 1) span.style.fontStyle = 'italic';
+							if (tok.style & 2) span.style.fontWeight = 'bold';
+							if (r.range && cuts[k - 1] >= r.range[0] && cuts[k - 1] < r.range[1])
+								span.className = 'wordChange';
+						}
+					});
+					r.body.replaceChildren(frag);
 				});
-				r.body.replaceChildren(frag);
 			});
-		});
-	}
+		}
+	};
+	container.refreshTokens();
 }
 function lineStats(node, changes) {
 	node.replaceChildren();
@@ -5724,6 +5770,7 @@ document.addEventListener('focusin', event => {
 	if (foreground() && event.target.closest('#workbench,#agents')) slot.focus = event.target;
 });
 slot.finish({
+	openFile:(file,line,column)=>openSource(file,line,column,[],true),
 	accounts:()=>chat?[shelf.accountState(1,()=>setChat(true,false)),$('secondChat')?.chatPeer?.accountState?.()].filter(Boolean):[],
 	protectedState: async (reload = false) => !!(layout.protectedState() || pending || busy || backgroundRuns.size || chatDrafts.size || (reload && terminals.size) || draft.value.trim() || uploads.length || await execute('studio.hasUnsaved')),
 	refresh:refreshTargets,
@@ -5745,6 +5792,7 @@ slot.finish({
 	},
 	resume(id, botId) {
 		hidden=false;
+		if(pool.themeId)execute('studio.followTheme',pool.themeId).catch(()=>{});
 		layout.restore();
 		refreshTargets();
 		checkSshConfig();

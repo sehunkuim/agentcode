@@ -109,7 +109,7 @@ body.workspaceAway #editorColumn {visibility:hidden;pointer-events:none}
 #accountPanel progress {width:100%;height:6px;accent-color:var(--studio-focusBorder,#478acc)}
 #accountPanel time {opacity:.8}
 #targets #hostList button[data-unread=true] {position:relative;color:var(--studio-editorWarning-foreground,#e9b949);background:color-mix(in srgb,#f4be35 11%,transparent)}
-#targets #hostList button[data-unread=true]::after {content:'';position:absolute;top:6px;right:4px;width:8px;height:8px;border-radius:50%;background:#ffd34d;box-shadow:0 0 0 2px var(--studio-base)}
+#targets #hostList button[data-unread=true]::after {content:'';position:absolute;top:6px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--studio-editorWarning-foreground,#ffd34d);box-shadow:0 0 0 2px var(--studio-base)}
 /* Match the transparent webview document's color scheme. Chromium otherwise
    paints an opaque white canvas over the notebook's themed list background. */
 #workbench .notebookOverlay iframe.webview {
@@ -1965,16 +1965,23 @@ details.edits[open] {
 	}
 }
 
-/* Non-workbench controls use the same semantic theme surfaces as VS Code. */
+/* Use the workbench sidebar for text-labelled SSH targets. Some light
+   themes deliberately keep the icon-only activity bar dark. */
+#targets,#agents,#accountStrip,#popup,#notice,#decision {font-family:var(--studio-ui-font,'Segoe UI',sans-serif)}
+#targets :is(#hostList,#botList) button span {color:inherit}
+#targets #botShelf .botLabel,#targets #toggleTargets {font-family:inherit;color:var(--studio-descriptionForeground,var(--studio-ink))}
+#targets :is(#hostList,#botList) button:not([data-active=true]):is(:hover,:focus-visible){background:var(--studio-hover);color:var(--studio-ink)}
+#targets :is(#hostList,#botList) button[data-active=true] span {font-weight:600}
+
 body #agents { background:var(--studio-base); color:var(--studio-ink); }
-body #targets { background:var(--studio-activityBar-background,var(--studio-base)); color:var(--studio-activityBar-foreground,var(--studio-ink)); }
-#targets :is(#hostList,#botList) button {color:var(--studio-activityBar-inactiveForeground,var(--studio-ink));}
+body #targets { background:var(--studio-base); color:var(--studio-ink);border-color:var(--studio-sideBar-border,var(--studio-line)); }
+#targets :is(#hostList,#botList) button {color:var(--studio-descriptionForeground,var(--studio-ink));}
 #targets :is(#hostList,#botList) button[data-active=true] {
-	color:var(--studio-activityBar-foreground,var(--studio-ink));
-	box-shadow:inset 2px 0 var(--studio-activityBar-activeBorder,var(--studio-focusBorder,#69a6ee));
-	background:color-mix(in srgb, currentColor 9%, transparent);
+	color:var(--studio-list-inactiveSelectionForeground,var(--studio-ink));
+	box-shadow:inset 2px 0 var(--studio-focusBorder,var(--studio-textLink-foreground));
+	background:var(--studio-list-inactiveSelectionBackground,var(--studio-tint));
 }
-#targets #botList b {background:color-mix(in srgb,currentColor 14%,transparent);color:var(--studio-activityBar-foreground,var(--studio-ink));}
+#targets #botList b {background:color-mix(in srgb,currentColor 14%,transparent);color:var(--studio-ink);}
 #targets #hostList [data-resident=true]::after {background:var(--studio-gitDecoration-addedResourceForeground,#6cc4a0);}
 /* Use the same corner for connection, work and reply states. */
 #targets #hostList button[data-running=true]::after {
@@ -1986,7 +1993,7 @@ body #targets { background:var(--studio-activityBar-background,var(--studio-base
 #targets.compact #hostList button[data-running=true]::after {
 	width:6px;height:7px;top:4px;right:2px;
 }
-#targets #hostList button[data-running=true][data-unread=true]::after {background:#ffd34d}
+#targets #hostList button[data-running=true][data-unread=true]::after {background:var(--studio-editorWarning-foreground,#ffd34d)}
 #agents :is(#compose, #draft) {background:var(--studio-input-background,var(--studio-surface));color:var(--studio-input-foreground,var(--studio-ink));}
 #agents #compose:focus-within {border-color:var(--studio-focusBorder,#6aa5f0);}
 #agents #preferences select, #agents #preferences #model,#agents #agent,#agents #mode {background-color:transparent;color:var(--studio-input-foreground,var(--studio-ink));}
@@ -2107,19 +2114,31 @@ body.workspaceAway > #chatDock {visibility:hidden;pointer-events:none}
 #agents #reviewPanel:has(#comparisonLimit:not([hidden])) #branches {min-width:0;flex-shrink:2}
 #agents .eventCount:empty {display:none}
 /* Chat activity and review */
-#agents {--transcript:light-dark(var(--studio-base),#252526);--muted-action:light-dark(#62646a,#989899);--chat-edge:light-dark(#dcdde0,#343435);--plus:light-dark(#367400,#78b64b);--minus:light-dark(#be2929,#ff5858)}
+#agents {
+ --transcript:var(--studio-base);
+ --chat-text:var(--studio-ink);
+ --muted-action:var(--studio-descriptionForeground,var(--chat-text));
+ --chat-edge:var(--studio-line);
+ --chat-link:var(--studio-textLink-foreground,var(--studio-focusBorder,currentColor));
+ --inline-code:var(--studio-textPreformat-foreground,light-dark(#855500,#e2b969));
+ --plus:var(--studio-gitDecoration-addedResourceForeground,light-dark(#367400,#78b64b));
+ --minus:var(--studio-gitDecoration-deletedResourceForeground,light-dark(#be2929,#ff5858));
+}
 body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var(--transcript)}
-#agents .turn .body {font-size:13.5px;line-height:1.64;color:light-dark(var(--studio-ink),#cecece)}
-#agents .turn .body :not(pre)>code {color:light-dark(#855500,#e4bc6c);background:light-dark(#ededed,#2c2c2d);font-size:12.5px}
-#agents .turn .body .sourceLink {color:light-dark(#0366a5,#30a5f8);font:600 13px 'Segoe UI',sans-serif;text-decoration:none}
+#agents .turn .body {font-size:var(--studio-chat-size,13.5px);line-height:1.64;color:var(--chat-text)}
+#agents .turn .body :not(pre)>code {color:var(--inline-code);background:var(--studio-textPreformat-background,var(--studio-textCodeBlock-background,var(--studio-surface)));font-size:.94em}
+#agents .turn .body .sourceLink {color:var(--chat-link);font:inherit;text-decoration:none}
 #agents .turn .body .sourceLink:hover {text-decoration:underline}
 #agents .pythonFile::before {content:'';display:inline-block;vertical-align:-2px;width:14px;height:14px;flex:none;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%230dc2af' fill-rule='evenodd' d='M4 4V3Q4 1 8 1t4 2v3q0 1.5-2 1.5H6Q3 7.5 3 11H2Q0 11 0 8t2-3h6V4ZM6 2a.75.75 0 1 0 .01 0ZM12 12v1q0 2-4 2t-4-2v-3q0-1.5 2-1.5h4q3 0 3-3.5h1q2 0 2 3t-2 3H8v1ZM10 14a.75.75 0 1 0 .01 0Z'/%3E%3C/svg%3E")}
 #agents a.pythonFile::before {margin-right:4px}
-#agents .events {font:13px/1.5 'Segoe UI',sans-serif;color:var(--muted-action);margin:0 0 6px}
+#agents .events {font:var(--studio-chat-size,13px)/1.5 var(--studio-chat-font,'Segoe UI',sans-serif);color:var(--muted-action);margin:0 0 6px}
 #agents .events summary {min-height:27px;padding:3px 0;cursor:pointer}
 #agents .events>summary {display:flex;gap:5px}
 #agents .events .eventTime,#agents .events .eventCount,#agents .events .eventTarget {font-size:inherit;color:inherit;font-weight:400}
-#agents .events .eventTarget.pythonFile,#agents .events button.eventTarget {font-weight:600}
+#agents .events button.eventTarget {color:var(--chat-link);font-weight:500;cursor:pointer}
+#agents .events button.eventTarget:is(:hover,:focus-visible){color:var(--studio-textLink-activeForeground,var(--chat-link));text-decoration:underline;text-underline-offset:2px}
+#agents .events button.eventTarget .eventLines {color:var(--muted-action);opacity:1}
+#agents .events span.eventTarget.pythonFile{font-weight:400}
 #agents .events .eventError {color:var(--minus);white-space:nowrap}
 #agents .events>summary .eventError {order:6;margin-left:auto}
 #agents .events details {padding-left:12px}
@@ -2208,7 +2227,7 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #sourceFilter {box-sizing:border-box;width:100%;background:var(--studio-input-background,var(--studio-surface));color:var(--studio-ink);border:1px solid var(--studio-line);border-radius:6px;padding:7px}
 #popup #sourceChoices button {display:block;width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere;padding:7px;font-size:12px}
 #agents .events .eventQuery,#agents .events .eventCwd {white-space:nowrap;max-width:32%;overflow:hidden;text-overflow:ellipsis}
-#agents .events .eventQuery {color:light-dark(#855500,#e4bc6c)}
+#agents .events .eventQuery {color:var(--inline-code)}
 #agents .events .eventCwd {font-size:11px;opacity:.85}
 #accountPanel .accountCard[data-active=false] {border-color:var(--studio-line)}
 #accountPanel .accountCard.switchable {cursor:pointer}
@@ -2226,7 +2245,10 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 }
 #agents #compose:focus-within {border-color:color-mix(in srgb,var(--accent) 60%,var(--edge));box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 8%,transparent)}
 #agents #compose #draft {padding:6px 4px 9px;min-height:45px;font:13.5px/1.6 'Segoe UI','Malgun Gothic',sans-serif;background:transparent}
-#agents #draft::placeholder {color:color-mix(in srgb,var(--studio-ink) 62%,var(--field))}
+#agents #draft::placeholder {
+	color:color-mix(in srgb,var(--studio-input-placeholderForeground,var(--studio-descriptionForeground,var(--studio-ink))) 65%,var(--studio-input-foreground,var(--studio-ink)));
+	opacity:1
+}
 #agents #compose .pickerSource {position:absolute;inset:auto;width:1px;height:1px;opacity:0;pointer-events:none;padding:0}
 #agents #compose .inputbar {--bar-gap:3px;gap:var(--bar-gap);min-width:0;--control:28px}
 #agents #compose #preferences {flex:1;min-width:0;gap:1px;border:0;margin:0;padding:0}
@@ -2344,7 +2366,7 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents #welcome .welcomeBrand img {width:29px;height:29px}
 #agents #welcome .welcomeBrand[data-provider=codex] img {filter:invert(var(--brand-invert,0))}
 #agents #welcome p {max-width:93%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#agents #compose {--field:color-mix(in srgb,var(--studio-base) 88%,var(--studio-ink));--secondary:color-mix(in srgb,var(--studio-ink) 85%,var(--field))}
+#agents #compose {--field:var(--studio-input-background,var(--studio-surface));--secondary:var(--studio-descriptionForeground,var(--studio-ink));color:var(--studio-input-foreground,var(--studio-ink))}
 #agents #compose #accounts {position:relative;width:var(--control);height:27px;margin-left:calc(-1 * var(--bar-gap));padding:0;justify-content:center;flex:none;border-radius:0 7px 7px 0;background:color-mix(in srgb,var(--studio-ink) 8%,transparent)}
 #agents #compose #accounts:before {content:'';position:absolute;left:0;height:14px;width:1px;background:var(--edge)}
 #agents #compose #accounts:hover {background:color-mix(in srgb,var(--studio-ink) 16%,transparent)}
@@ -2406,7 +2428,7 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 
 #windowZoom:not([hidden]) {position:fixed;top:42px;left:50%;transform:translateX(-50%);z-index:200000;pointer-events:none;border-radius:7px;background:var(--studio-editorWidget-background,var(--studio-surface));color:var(--studio-ink);padding:6px 15px;border:1px solid var(--studio-line);box-shadow:0 4px 14px #0003;font:500 13px/1.4 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
 #agents .turn .body :is(b,strong,h1,h2,h3,h4,h5,h6) {font-weight:550}
-#agents .turn .body :not(pre)>code {font-weight:400;font-synthesis:none;font-size:12px;color:light-dark(#855500,#e2b969)}
+#agents .turn .body :not(pre)>code {font-weight:400;font-synthesis:none}
 #agents .turn .body .sourceLink {font-weight:500}
 
 /* The project navigator belongs to each chat pane, including split chats. */
@@ -2684,3 +2706,14 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 
 #agents #suggestions .slashAction .slashToken{flex-basis:min(150px,52%)}
 #popup .skillManager #inventory .addonItem small{display:inline;color:var(--studio-descriptionForeground,#aaa);margin:0 0 0 8px;font-weight:400}
+
+/* The chat text, input and both split panes follow workbench typography. */
+#agents .turn .body,#agents .question,#agents #compose #draft {
+	font-family:var(--studio-chat-font,var(--studio-ui-font,'Segoe UI',sans-serif));
+	font-size:var(--studio-chat-size,13.5px);
+}
+#agents #compose #draft {color:var(--studio-input-foreground,var(--studio-ink));caret-color:currentColor}
+#agents .turn .body :not(pre)>code,#agents .turn pre,#agents .codeLine code,#agents .events pre{
+	font-family:var(--studio-editor-font-family,Consolas,monospace)
+}
+#agents .turn .body .chatCode pre {font-size:var(--studio-editor-font-size,13px)}

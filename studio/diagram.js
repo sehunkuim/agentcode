@@ -218,9 +218,17 @@ function viewer(container,url,width,height,full,expand){
  const observer=new ResizeObserver(resize);
  observer.observe(area);
  resize();
- return ()=>{
+ function dispose(){
   observer.disconnect();cancelAnimationFrame(frame);
+ }
+ dispose.recolor=(next,w,h)=>{
+  image.src=next;
+  if(width===w&&height===h)return;
+  width=w;height=h;
+  image.style.width=w+'px';image.style.height=h+'px';
+  viewWidth=0;resize();
  };
+ return dispose;
 }
 
 function styles(doc){
@@ -240,11 +248,16 @@ export function mountDiagram(container,source){
   expanded?.();expanded=null;
   modal?.remove();modal=null;
  }
+ let renderedDark,diagramWidth,diagramHeight;
  async function draw(){
+  const dark=isDark();
+  // A font change or a second event for the same palette must not
+  // replace the interactive viewer, close the modal or reset zoom.
+  if(renderedDark===dark)return;
+  renderedDark=dark;
   const current=++revision;
   try{
    if(!source||source.length>50000)throw Error('Size limit');
-   const dark=isDark();
    const {svg,width,height}=await render(source,dark);
    if(disposed||current!==revision)return;
    const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
@@ -252,9 +265,14 @@ export function mountDiagram(container,source){
    probe.src=url;
    try{await probe.decode();}catch(error){URL.revokeObjectURL(url);throw error;}
    if(disposed||current!==revision){URL.revokeObjectURL(url);return;}
-   inline?.();close();
-   if(objectUrl)URL.revokeObjectURL(objectUrl);
-   objectUrl=url;
+   const previous=objectUrl;
+   objectUrl=url;diagramWidth=width;diagramHeight=height;
+   if(inline){
+    inline.recolor(url,width,height);
+    expanded?.recolor(url,width,height);
+    URL.revokeObjectURL(previous);
+    return;
+   }
    inline=viewer(container,url,width,height,false,()=>{
     if(modal)return;
     // Chat 2 lives in its own narrow frame. Expand across the entire workbench.
@@ -264,11 +282,12 @@ export function mountDiagram(container,source){
     modal.className='diagramModal';modal.setAttribute('aria-label','Mermaid 모식도');
     doc.body.append(modal);
     modal.onclose=close;
-    expanded=viewer(modal,url,width,height,true,()=>modal.close());
+    expanded=viewer(modal,objectUrl,diagramWidth,diagramHeight,true,()=>modal.close());
     modal.showModal();
    });
   }catch{
    if(disposed||current!==revision)return;
+   if(inline){renderedDark=undefined;return;}
    placeholder.textContent=source?.length>50000?'도식이 너무 길어 미리보기를 생략했습니다.':'모식도를 그릴 수 없습니다. 원문에서 Mermaid 문법을 확인하세요.';
    container.replaceChildren(placeholder);
   }

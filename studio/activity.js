@@ -187,6 +187,16 @@ function hereDocs(source){
 	}
 	return {script:kept.join('\n'),bodies};
 }
+// Interpret only a leading directory alias literally assigned in this script.
+// No environment lookup, shell evaluation, or inference from another host.
+const dirPrefix=/^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(?=\/|$)/;
+function aliasPath(path,bindings){
+	if(!path||!path.startsWith('$'))return path;
+	const match=dirPrefix.exec(path);
+	if(!match)return path;
+	const dir=bindings.get(match[1]||match[2]);
+	return dir?dir+path.slice(match[0].length):path;
+}
 function shellSteps(a,stdin){
 
 	const doc=hereDocs(scriptFor(a.command).trim().replaceAll('\r\n','\n'));
@@ -198,7 +208,7 @@ function shellSteps(a,stdin){
 	if(!parts.length||parts.some(t=>['||','&'].includes(t.op)||t.value?.startsWith('#')))return [];
 	if(parts.some(t=>[';','\n'].includes(t.op))&&parts.some(t=>['if','for','while','case','until'].includes(t.value)))return [];
 	const steps=[],stack=[];
-	let cwd=a.cwd,segment=[];
+	let cwd=a.cwd,segment=[],bindings=new Map();
 	function consume(){
 		if(!segment.length)return;
 		const raw=script.slice(segment[0].start,segment.at(-1).end);
@@ -222,12 +232,31 @@ function shellSteps(a,stdin){
 		if(argv[0]==='!')argv.shift();
 		const cmd=base(argv.shift());
 		if(!cmd)return;
-		const args=argv.filter(x=>x&&!x.startsWith('-'));
-		if(cmd==='cd'&&!compound&&args.length===1){
-			cwd=args[0].startsWith('/')?args[0]:[cwd,args[0]].filter(Boolean).join('/');
+		const assignment=raw.match(/^(?:(?:export|readonly)\s+)?([a-zA-Z_]\w*)=(.*)$/);
+		if(assignment&&!compound&&plain.length===(/^(export|readonly)\s/.test(raw)?2:1)){
+			const [,key,rhs]=assignment;
+			const val=plain.at(-1).value.slice(key.length+1);
+			const dir=rhs.startsWith("'")||rhs.startsWith('\\')?val:aliasPath(val,bindings);
+			bindings.delete(key);
+			if(dir&&!/[$*?~\0\r\n{}<>]/.test(dir))bindings.set(key,dir);
 			return;
 		}
-		const add=step=>steps.push({...step,cwd:step.cwd||cwd,raw});
+		if(cmd==='unset')for(const key of argv)bindings.delete(key);
+		const args=argv.filter(x=>x&&!x.startsWith('-'));
+		if(cmd==='cd'&&!compound&&args.length===1){
+			const dir=aliasPath(args[0],bindings);
+			cwd=dir.startsWith('/')?dir:[cwd,dir].filter(Boolean).join('/');
+			return;
+		}
+		const add=step=>{
+			if(step.path&&step.path.startsWith('$')){
+				const original=plain.find(t=>t.value===step.path);
+				const literal=original&&/^['\\]/.test(script.slice(original.start,original.end));
+				if(!literal)step.path=aliasPath(step.path,bindings);
+				else step.literal=true;
+			}
+			steps.push({...step,cwd:step.cwd||cwd,raw});
+		};
 		const addRedirects=()=>redirects.forEach(add);
 		if(!compound&&cmd==='ssh'&&stdin===undefined){
 			const remote=[...argv];
@@ -295,8 +324,8 @@ function shellSteps(a,stdin){
 		else add(step);
 	}
 	for(const t of parts){
-		if(t.op==='('){consume();stack.push(cwd);continue;}
-		if(t.op===')'){if(!stack.length)return [];consume();cwd=stack.pop();continue;}
+		if(t.op==='('){consume();stack.push({cwd,bindings});bindings=new Map(bindings);continue;}
+		if(t.op===')'){if(!stack.length)return [];consume();({cwd,bindings}=stack.pop());continue;}
 		if(['&&',';','\n'].includes(t.op)){consume();continue;}
 		segment.push(t);
 	}
@@ -361,7 +390,14 @@ export function expandActions(actions,changes,root){
 		parsed.forEach((step,index)=>{
 			const last=index===parsed.length-1;
 			if(!multi&&step.kind==='run'&&a.description)step.target=a.description;
-			if(!multi&&!step.remoteHost&&step.kind==='read'&&a.actions?.length===1&&a.actions[0]?.type==='read'&&a.actions[0].path)step.path=a.actions[0].path;
+			if(!step.remoteHost&&['read','search'].includes(step.kind)){
+				// A CLI may supply a canonical path even when the command used a variable.
+				const reported=Array.isArray(a.actions)&&a.actions.filter(item=>
+					item.type===step.kind&&typeof item.path==='string'&&!item.path.includes('$')&&
+					(!step.path||base(item.path)===base(step.path)));
+				if(reported?.length===1&&(!step.path||step.path.startsWith('$')||!multi&&step.kind==='read'))
+					step.path=reported[0].path;
+			}
 			const event=multi?{...a,id:a.id+':'+index,command:step.raw===a.command?undefined:step.raw,output:last?a.output:null,
 				exit:last?a.exit:null,fullCommand:last?a.command:null}:a;
 			rows.push({event,step});
@@ -404,8 +440,48 @@ function relative(path,cwd,root){
 		if(!a.startsWith((/^[a-z]:/i.test(root)?root.toLowerCase():root)+'/'))return;
 		value=value.slice(root.length+1);
 	}
-	if(/[$*?~\0]|(^|\/)\.\.(\/|$)/.test(value))return;
-	return value.replace(/^\.\//,'');
+	if(/[$*?~\0]/.test(value))return;
+	const parts=[];
+	for(const part of value.split('/')){
+		if(!part||part==='.')continue;
+		if(part==='..'){
+			if(!parts.length)return;
+			parts.pop();
+		}else parts.push(part);
+	}
+	return parts.join('/');
+}
+// A missing assignment is common in resumed history. Match the entire
+// known suffix only on a click, never by running the command or scanning on render.
+export function activityLocation(step,event,root){
+	if(typeof step.path!=='string'||!step.path||step.remoteHost)return;
+	let path=step.path.replaceAll('\\','/');
+	const range=path.match(/(?:#L|:)(\d+)(?::(\d+)|-L?(\d+))?$/i);
+	if(range)path=path.slice(0,-range[0].length);
+	const line=Number(step.start||range?.[1])||0;
+	const end=Number(step.end||range?.[3])||0;
+	const column=Number(range?.[2])||1;
+	const local=relative(path,step.cwd,root);
+	let location;
+	if(local)location={file:local};
+	else if(['read','search'].includes(step.kind)&&!step.literal){
+		const suffix=path.replace(dirPrefix,'').replace(/^\/+/,'').replace(/^\.\//,'');
+		if(dirPrefix.test(path)&&suffix&&!/[$*?~\0{}:]/.test(suffix)&&!suffix.split('/').includes('..'))
+			location={file:suffix,lookup:true};
+		else if(/^\/(?!\/)|^[A-Za-z]:\//.test(path)&&!/[~$*?\0]/.test(path)&&
+			!path.split('/').includes('..')&&/\.[\w-]+$/.test(path))
+			location={file:path,outside:true};
+	}
+	if(!location)return;
+	let start=line;
+	if(!line&&step.kind==='search'&&typeof event.output==='string'&&!(step.more>0)){
+		// grep -C prints context as 120-text and actual matches as 121:text.
+		for(const row of event.output.slice(0,65536).split('\n')){
+			const hit=row.match(/^(?:(.+?):)?(\d{1,8}):/);
+			if(hit&&(!hit[1]||base(hit[1])===base(path))){start=Number(hit[2]);break;}
+		}
+	}
+	return {...location,start,end,column};
 }
 function aggregate(items){
 	const names={read:'Analyzed file',edit:'Edited file',list:'Explored directory',search:'Searched',run:'Ran command',test:'Ran tests',tool:'Used tool'};
@@ -594,16 +670,18 @@ export function timeline(t,wrap,old,working,ui){
 		else if(failed(a))el('span','Failed · '+verb,summary).className='eventError';
 		else el('span',a.status==='unknown'?verb:running?present:past,summary).className=running?'eventLive':'eventVerb';
 		const path=step.path;
-		const local=step.remoteHost?undefined:path&&relative(path,step.cwd,root);
+		const location=activityLocation(step,a,root);
+		const local=location&&!location.lookup&&!location.outside?location.file:undefined;
 		if(step.kind==='search'&&path&&step.target)el('span',shorten(step.target)+' in',summary).className='eventQuery';
-		const target=el(local?'button':'span','',summary);
+		const target=el(location?'button':'span','',summary);
 		target.className='eventTarget';
 		if(path?.endsWith('.py'))target.classList.add('pythonFile');
 		else if(path)icon(target,symbol);
-		const label=path?base(path)||path:step.target||(running?'상세 정보 대기 중':'상세 기록 없음');
+		const label=path?base(location?.file||path)||path:step.target||(running?'상세 정보 대기 중':'상세 기록 없음');
 		const display=el('span',shorten(label),target);
 		display.title=path||step.target||label;
-		if(step.start)el('span','#L'+step.start+(step.end>step.start?'-'+step.end:''),target).className='eventLines';
+		const start=location?.start||step.start,end=location?.end||step.end;
+		if(start)el('span','#L'+start+(end>start?'-'+end:''),target).className='eventLines';
 		if(step.remoteHost){
 			const host=el('span','SSH · '+step.remoteHost,summary);
 			host.className='eventCwd';host.title=[step.remoteHost,step.cwd,path].filter(Boolean).join(' / ');
@@ -614,10 +692,16 @@ export function timeline(t,wrap,old,working,ui){
 		}
 		if(step.kind==='run'&&step.cwd&&step.cwd!==root)el('span',step.cwd,summary).className='eventCwd';
 		if(step.more>0)el('span','+'+step.more,target);
-		if(local){
+		if(location){
 			target.type='button';
-			target.title='Open '+local;
-			target.onclick=e=>{e.preventDefault();e.stopPropagation();openSource(local,step.start||0);};
+			target.title=(location.outside?'다른 폴더에서 열기 · ':location.lookup?'작업 폴더에서 찾기 · ':'열기 · ')+location.file+(start?':'+start:'');
+			display.removeAttribute('title');
+			target.setAttribute('aria-label',target.title);
+			target.onclick=e=>{
+				e.preventDefault();e.stopPropagation();
+				if(location.outside||location.lookup)return ui.openActivityPath(location);
+				openSource(location.file,start||0,location.column);
+			};
 		}
 		const change=step.kind==='edit'&&local&&t.changes?.find(c=>c.file===local&&c.patch);
 		const preview=a.patch&&a.status==='completed'?a:change?{patch:change.patch,positioned:true}:null;

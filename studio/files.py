@@ -223,9 +223,15 @@ def dispatch(r):
         # Fallback for untracked and ignored files. Never follow directory links.
         found=[]
         until=time.monotonic()+2.5
+        leaf=name.rsplit('/',1)[-1]
+        # Only an explicit click on a shell path should include ignored venvs.
+        ignored={'.git','.hg','.svn','node_modules','__pycache__'}
+        environment=r.get('environment') is True and leaf.endswith(('.py','.pyi'))
+        if not environment: ignored.add('.venv')
         for base,dirs,names in os.walk(root,followlinks=False):
-            dirs[:]=[d for d in dirs if d not in {'.git','.hg','.svn','node_modules','.venv','__pycache__'}]
-            leaf=name.rsplit('/',1)[-1]
+            dirs[:]=[d for d in dirs if d not in ignored]
+            if environment:
+                dirs.sort(key=lambda d: d not in {'.venv','venv','rt','lib','site-packages'})
             if leaf in names:
                 f=Path(base)/leaf
                 path=f.relative_to(root).as_posix()

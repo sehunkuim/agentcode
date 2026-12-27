@@ -33,6 +33,8 @@ node.exe session-switch-test.mjs --legacy
 node.exe agy-add-account-test.mjs
 python.exe -B addons-test.py
 python.exe -B skills-test.py
+node.exe activity-path-test.mjs
+node.exe activity-theme-test.mjs
 node.exe queue-ui-test.mjs
 node.exe queue-ui-test.mjs --interrupt
 node.exe queue-ui-test.mjs --legacy
