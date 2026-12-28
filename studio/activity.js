@@ -93,12 +93,12 @@ export function describe(a) {
 	const path=a.file_path||a.notebook_path||a.path;
 	if(name==='Read')return {kind:'read',path,cwd:a.cwd,...readRange(a)};
 	if(['Write','Edit','MultiEdit','NotebookEdit','fileChange'].includes(name))
-		return {kind:'edit',path:path||a.files?.[0],cwd:a.cwd,start:a.start,end:a.end,more:(a.files?.length||0)-1};
+		return {kind:'edit',path:path||a.files?.[0],cwd:a.cwd,...readRange(a),more:(a.files?.length||0)-1};
 	if(['Glob','Grep','webSearch','WebSearch'].includes(name))return {kind:'search',target:a.pattern||(!path&&a.label),path,cwd:a.cwd};
 	if(name==='LS')return {kind:'list',path,cwd:a.cwd};
 	if(!a.command&&/^(run_command|run command)$/.test(a.label||name))return {kind:'run'};
 	if(/^(read|view)[_ ]file(?:_range)?$/i.test(name))return {kind:'read',path,cwd:a.cwd,...readRange(a)};
-	if(/^(write to file|replace file content|multi replace file content|edit file)$/.test(name))return {kind:'edit',path};
+	if(/^(write to file|replace file content|multi replace file content|edit file)$/.test(name))return {kind:'edit',path,...readRange(a)};
 	if(a.command||name==='commandExecution'||name==='Bash'||name==='PowerShell'){
 		const result=shell(a.command||(name==='commandExecution'?a.label:'')||'',a);
 		const first=a.actions?.[0];
@@ -524,6 +524,29 @@ function aggregate(items){
 	const kinds=[...new Set(items.map(a=>a.kind))];
 	return kinds.map((kind,i)=>i?names[kind].toLowerCase():names[kind]).join(', ');
 }
+// Hunk headers include context. Track only contiguous changes on the new
+// side of a file; a deletion has no selectable text in the current editor.
+export function editRanges(patch){
+	const ranges=[];
+	let line=0,first=0;
+	function flush(){
+		if(first)ranges.push({start:first,end:line-1});
+		first=0;
+	}
+	for(const row of patch.split('\n')){
+		if(row.startsWith('@@')){
+			flush();
+			line=Number(row.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/)?.[1])||0;
+		}else if(line&&row.startsWith('+')){
+			first||=line;
+			line++;
+		}else if(line&&row.startsWith(' ')){
+			flush();line++;
+		}else if(row.startsWith('diff --git ')){flush();line=0;}
+	}
+	flush();
+	return ranges;
+}
 function stats(patch){
 	let added=0,removed=0;
 	for(const line of patch.split('\n')){
@@ -716,7 +739,16 @@ export function timeline(t,wrap,old,working,ui){
 		const label=path?base(location?.file||path)||path:step.target||(running?'상세 정보 대기 중':'상세 기록 없음');
 		const display=el('span',shorten(label),target);
 		display.title=path||step.target||label;
-		const start=location?.start||step.start,end=location?.end||step.end;
+		const change=step.kind==='edit'&&local&&t.changes?.find(c=>c.file===local&&c.patch);
+		const preview=a.patch&&a.status==='completed'?a:change?{patch:change.patch,positioned:true}:null;
+		const patch=preview?.positioned?preview.patch:change?.patch;
+		const ranges=patch&&!failed(a)?editRanges(patch):[];
+		const start=ranges[0]?.start||location?.start||step.start,end=ranges[0]?.end||location?.end||step.end;
+		function jump(range){
+			const dest={...location,start:range.start,end:range.end||range.start};
+			if(dest.outside||dest.lookup)return ui.openActivityPath(dest);
+			return openSource(dest.file,dest.start||0,dest.column,[],false,dest.end);
+		}
 		if(start){
 			const range=el('span','#L'+start+(end>start?'-'+end:''),target);
 			range.className='eventLines';
@@ -739,12 +771,20 @@ export function timeline(t,wrap,old,working,ui){
 			target.setAttribute('aria-label',target.title);
 			target.onclick=e=>{
 				e.preventDefault();e.stopPropagation();
-				if(location.outside||location.lookup)return ui.openActivityPath(location);
-				openSource(location.file,start||0,location.column);
+				jump({start,end});
 			};
 		}
-		const change=step.kind==='edit'&&local&&t.changes?.find(c=>c.file===local&&c.patch);
-		const preview=a.patch&&a.status==='completed'?a:change?{patch:change.patch,positioned:true}:null;
+		if(location&&ranges.length>1){
+			const group=el('span','',summary);
+			group.className='extraRanges';
+			for(const range of ranges.slice(1)){
+				const link=el('button','#L'+range.start+(range.end>range.start?'-'+range.end:''),group);
+				link.className='eventLines';
+				link.type='button';
+				link.title=location.file+' · '+range.start+'–'+range.end+'행 선택';
+				link.onclick=e=>{e.preventDefault();e.stopPropagation();jump(range);};
+			}
+		}
 		if(preview&&!failed(a)){
 			if(!preview.previewKind&&!preview.truncated)lineStats(el('span','',summary),[stats(preview.patch)]);
 			if(change&&!a.patch)row.title='체크포인트 기준 파일 전체 변경';

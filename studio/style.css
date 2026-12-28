@@ -631,6 +631,7 @@ body.workspaceAway #editorColumn {visibility:hidden;pointer-events:none}
 	margin-top: 6px;
 	gap: 9px;
 }
+.historyProfile {margin-left:auto;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--studio-foreground);font-size:11px}
 .historyTitle strong,
 .historyFolder bdi,
 .folderRow span,
@@ -2141,6 +2142,9 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents .events button.eventTarget {color:var(--chat-link);font-weight:500;cursor:pointer}
 #agents .events button.eventTarget:is(:hover,:focus-visible){color:var(--studio-textLink-activeForeground,var(--chat-link));text-decoration:underline;text-underline-offset:2px}
 #agents .events .eventTarget .eventLines {color:var(--studio-descriptionForeground,var(--muted-action));opacity:.86;font-size:.9em;font-weight:400;margin-left:2px;font-variant-numeric:tabular-nums}
+#agents .extraRanges {display:inline-flex;min-width:0;max-width:42%;overflow-x:auto;scrollbar-width:thin;gap:5px}
+#agents .extraRanges button.eventLines {font:inherit;font-size:.9em;color:var(--studio-descriptionForeground,var(--muted-action));padding:0 2px;background:none;cursor:pointer}
+#agents .extraRanges button.eventLines:hover {text-decoration:underline;color:var(--chat-link)}
 #agents .events span.eventTarget.pythonFile{font-weight:400}
 #agents .events .eventError {color:var(--minus);white-space:nowrap}
 #agents .events>summary .eventError {order:6;margin-left:auto}

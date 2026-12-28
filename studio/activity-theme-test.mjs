@@ -14,7 +14,8 @@ const events=[
  {type:'commandExecution',command:'grep -n "size" "$ENV_ROOT/'+suffix+'"',output:'2131:self.page_size = sizes'},
  {type:'Read',path:root+'/'+file,offset:28,limit:2},
  {type:'Read',path:'/another/unrelated.py',start:3},
- {type:'commandExecution',command:'ssh beta "cat /sandbox/private.py"'}
+ {type:'commandExecution',command:'ssh beta "cat /sandbox/private.py"'},
+ {type:'Edit',path:root+'/'+file,positioned:true,patch:'@@ -419,2 +419,3 @@\n context\n-old\n+new\n+extra\n@@ -549,2 +550,2 @@\n-old\n+fixed\n context'}
 ].map((v,i)=>({id:'op'+i,cwd:root,status:'completed',...v}));
 try{
  await prepareWorkbench(p);
@@ -57,23 +58,26 @@ try{
   await p.waitForTimeout(420);
  };
  const rows=p.locator('.eventList [data-action]');
- const clickFile=async (id,line)=>{
+ const clickFile=async (id,line,end=line)=>{
   const row=rows.filter({has:p.locator('summary')}).and(p.locator('[data-action="'+id+'"]'));
   const target=row.locator('button.eventTarget');
   await target.click();
-  await p.waitForFunction(async ({file,line})=>{
+  await p.waitForFunction(async ({file,line,end})=>{
    const c=await window.commands.executeCommand('studio.activeContext');
-   return c?.path.endsWith('/'+file)&&c.start===line;
-  },{file,line});
+   return c?.path.endsWith('/'+file)&&c.start===line&&c.end===end&&!!c.selection;
+  },{file,line,end});
   assert(!await row.evaluate(n=>n.open));
  };
 
  await p.waitForFunction(()=>document.documentElement.style.colorScheme);
  assert.equal(await rows.and(p.locator('[data-action="op0"]')).locator('.eventLines').innerText(),'#L2100-2175');
  assert.equal(await rows.and(p.locator('[data-action="op3"]')).locator('.eventLines').innerText(),'#L28-29');
- await clickFile('op0',2100);
+ await clickFile('op0',2100,2175);
  await clickFile('op1',2131);
- await clickFile('op3',28);
+ await clickFile('op3',28,29);
+ await clickFile('op6',420,421);
+ await p.locator('[data-action="op6"] .extraRanges button').click();
+ await p.waitForFunction(async()=>{const c=await window.commands.executeCommand('studio.activeContext');return c.start===550&&c.selection==='# line 550';});
  await clickFile('op2',2131);
  assert.equal(await p.locator('[data-action=op5] button.eventTarget').count(),0);
  assert(!reads.some(path=>path.includes('$')||path.includes('unrelated.py')));

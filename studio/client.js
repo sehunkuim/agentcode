@@ -428,7 +428,7 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 			localStorage.folders = JSON.stringify(recent);
 		}
 		pool.show(entry,id,botId);
-		if(historyTarget?.file)entry.api.openFile(historyTarget.file,historyTarget.line,historyTarget.column);
+		if(historyTarget?.file)entry.api.openFile(historyTarget.file,historyTarget.line,historyTarget.column,historyTarget.end);
 		else if(historyTarget)entry.api.openHistory(historyTarget);
 		afterCheck?.();
 	} catch (e) {
@@ -2559,7 +2559,7 @@ function updateControls() {
 }
 // Resolve incomplete CLI paths only when the user clicks a file. An
 // external absolute path never silently falls back to a local namesake.
-async function openActivityPath({file,start:line,column,outside}){
+async function openActivityPath({file,start:line,column,outside,end}){
 	if(outside){
 		const index=file.lastIndexOf('/');
 		const root=file.slice(0,index)||'/';
@@ -2567,7 +2567,7 @@ async function openActivityPath({file,start:line,column,outside}){
 			(active.host!=='Local'&&!file.startsWith('/')))return notice('현재 작업 폴더에서 열 수 없는 경로입니다 · '+file);
 		if(!await ask('다른 폴더의 파일 열기',file+'\n\n같은 호스트에서 이 파일의 상위 폴더를 작업공간으로 엽니다. 현재 대화는 기존 폴더에 남습니다.',
 			'폴더에서 열기',{scope:active.host+' · '+root})||!foreground())return;
-		return (peer?.open||open)({host:active.host,root},null,null,undefined,{file:file.slice(index+1),line,column});
+		return (peer?.open||open)({host:active.host,root},null,null,undefined,{file:file.slice(index+1),line,column,end});
 	}
 	const paths=new Set();
 	const add=path=>{
@@ -2581,12 +2581,12 @@ async function openActivityPath({file,start:line,column,outside}){
 		if(Array.isArray(found))found.forEach(add);
 	}catch{/* Older hosts may only have a file index. */}
 	if(!foreground())return;
-	if(paths.size===1)return openSource([...paths][0],line,column,[],true);
-	if(paths.size>1)return chooseSource(file,[...paths],line,column);
+	if(paths.size===1)return openSource([...paths][0],line,column,[],true,end);
+	if(paths.size>1)return chooseSource(file,[...paths],line,column,end);
 	return notice('작업 폴더에서 파일을 찾을 수 없습니다 · '+file);
 }
 let pendingSource;
-async function openSource(file, line=0, column=1, hints=[], exact=false) {
+async function openSource(file, line=0, column=1, hints=[], exact=false, end=0) {
 	if(!file||file.includes('\0')||file.split('/').includes('..'))return;
 	let info;
 	try{
@@ -2603,11 +2603,11 @@ async function openSource(file, line=0, column=1, hints=[], exact=false) {
 				const candidate=folder+'/'+file;
 				try{await call('stat',{path:'/'+candidate});found.push(candidate);}catch{}
 			}
-			if(found.length===1)return openSource(found[0],line,column,[],true);
-			if(found.length)return chooseSource(file,found,line,column);
+			if(found.length===1)return openSource(found[0],line,column,[],true,end);
+			if(found.length)return chooseSource(file,found,line,column,end);
 		}
 		if(!files&&connected){
-			pendingSource={file,line,column};
+			pendingSource={file,line,column,end};
 			if(!loadFiles){
 				loadFiles=true;
 				send({op:'files',agent:agent.value,...active});
@@ -2624,16 +2624,16 @@ async function openSource(file, line=0, column=1, hints=[], exact=false) {
 				if(Array.isArray(found))paths.push(...found);
 			}catch{/* Older workers support the file list only. */}
 		}
-		if(paths.length===1)return openSource(paths[0],line,column,[],true);
-		if(paths.length)return chooseSource(file,paths,line,column);
+		if(paths.length===1)return openSource(paths[0],line,column,[],true,end);
+		if(paths.length)return chooseSource(file,paths,line,column,end);
 		return notice('작업 폴더에서 파일을 찾을 수 없습니다 · '+file);
 	}
 	try {
 		if(info.type===2)await execute('revealInExplorer',uri(file));
-		else await execute('studio.openSource',uri(file),line,column);
+		else await execute('studio.openSource',uri(file),line,column,end);
 	}catch(error){notice('파일 열기 실패 · '+error.message);}
 }
-function chooseSource(file,paths,line,column){
+function chooseSource(file,paths,line,column,end){
 	const panel=dialog('파일 선택 · '+basename(file));
 	const input=el('input','',panel);
 	input.id='sourceFilter';input.placeholder='폴더 또는 파일 경로 검색';
@@ -2642,7 +2642,7 @@ function chooseSource(file,paths,line,column){
 		results.replaceChildren();
 		const q=input.value.toLowerCase();
 		for(const path of paths.filter(p=>p.toLowerCase().includes(q)).slice(0,100))
-			button(results,path,()=>{$('popup').close();openSource(path,line,column,[],true);});
+			button(results,path,()=>{$('popup').close();openSource(path,line,column,[],true,end);});
 	};
 	input.oninput();input.focus();
 }
@@ -4223,7 +4223,7 @@ function rememberThreads(w,agent,threads){
 	if(changed)saveProjects(data);
 	else if(selected&&key(w)===key(active)&&agent===currentSession()?.agent)drawRail();
 }
-function mergedHistory(data,hidden=false){
+function mergedHistory(data,hidden=false,extra=[]){
 	const rows=store.map(s=>({...s}));
 	const refs=new Map(rows.filter(s=>s.ref).map(s=>[key(s)+s.agent+':'+s.ref,s]));
 	for(const {w,agent,threads} of remoteThreads.values()){
@@ -4241,9 +4241,15 @@ function mergedHistory(data,hidden=false){
 			rows.push(row);
 		}
 	}
-	// Only explicit project members can cross a profile boundary. No requests
-	// for other users' ungrouped lists, transcripts or remote workspaces.
+	// The search dialog may also include metadata from this folder's other
+	// registered profiles. Keep those rows out of the active conversation store.
 	const seen=new Set(rows.flatMap(projectKeys));
+	for(const s of extra){
+		const keys=projectKeys(s);
+		if(keys.some(k=>seen.has(k)))continue;
+		rows.push({...s});
+		for(const k of keys)seen.add(k);
+	}
 	for(const s of projectCopies(data))if(!projectKeys(s).some(k=>seen.has(k)))rows.push(s);
 	for(const s of rows)s.title=sessionAlias(data,s)||cliTitle(s)||s.title;
 	return rows.filter(s=>isHiddenSession(data,s)===hidden).sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
@@ -4398,6 +4404,7 @@ function forgetSession(id){
 	localQueues.delete(id);
 	chatDrafts.delete(id);
 	store=store.filter(s=>s.id!==id);
+	$('historyPanel')?.forget?.(id);
 }
 function removeFromService(s){
 	// A project can contain sessions from another SSH host or profile.
@@ -4868,9 +4875,38 @@ function linkProject(s){
 		historyDraw?.();
 	}else if(indexProject(data,s))saveProjects(data);
 }
+function historyProfiles(){
+	if(shelf.scope().bot)return [];
+	const accounts=JSON.parse(localStorage.getItem('agentcode.accounts')||'[]');
+	return [{name:'기본 계정',agent:'codex'},...accounts.filter(a=>a.host===active.host&&a.id&&Object.hasOwn(agents,a.agent))];
+}
+function otherProfileRows(profile,signal){
+	const {host,root}=active,{agent,id:account}=profile;
+	return new Promise((resolve,reject)=>{
+		const ws=new WebSocket(sessionEndpoint(host,agent,account));
+		const close=()=>ws.close();
+		const timer=setTimeout(close,8000);
+		signal.addEventListener('abort',close,{once:true});
+		ws.onopen=()=>ws.send(JSON.stringify({op:'list',host,root,agent,account}));
+		ws.onmessage=event=>{
+			const msg=JSON.parse(event.data);
+			if(Array.isArray(msg.list)){
+				resolve(msg.list.filter(s=>s.host===host&&s.root===root&&!s.bot&&
+					(s.account||'')===(account||'')&&(!account||agent===s.agent)));
+				close();
+			}else if(msg.error)close();
+		};
+		ws.onclose=()=>{clearTimeout(timer);signal.removeEventListener('abort',close);reject(Error('History unavailable'));};
+	});
+}
 function showHistory(organizeCurrent=false) {
 	const panel = el('div', '', dialog('대화 및 프로젝트'));
 	panel.id = 'historyPanel';
+	const profiles=historyProfiles(),extra=[],requests=new AbortController();
+	panel.forget=id=>{const i=extra.findIndex(s=>s.id===id);if(i>=0)extra.splice(i,1);};
+	const accountName=s=>s.bot||s.host!==active.host||profiles.length<2?'':profiles.find(p=>p.id===s.account)?.name||'';
+	const others=profiles.filter(p=>p.id!==shelf.scope().account);
+	let waiting=others.length,unavailable=0;
 	const filters = el('div', '', panel);
 	filters.className = 'historyFilters';
 	const searchBox = el('div', '', filters);
@@ -5004,7 +5040,7 @@ function showHistory(organizeCurrent=false) {
 		list.replaceChildren();
 		for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.agent === provider));
 		const q = search.value.toLowerCase().trim();
-		const data=readProjects(),all=mergedHistory(data,hidden);
+		const data=readProjects(),all=mergedHistory(data,hidden,extra);
 		toggleHidden.hidden=!hidden&&!Object.keys(data.hiddenThreads||{}).length;
 		toggleHidden.textContent=hidden?'목록으로':'숨긴 세션';
 		projects.hidden=hidden;
@@ -5017,20 +5053,29 @@ function showHistory(organizeCurrent=false) {
 				(filter==='*'||group.has(projectOf(data,s))) &&
 				(!host.value || s.host === host.value) &&
 				(!provider || provider === s.agent) &&
-				[s.title, s.host, s.root, agents[s.agent],names.get(projectOf(data,s))].join(' ').toLowerCase().includes(q),
+				[s.title, s.host, s.root, agents[s.agent],accountName(s),names.get(projectOf(data,s))].join(' ').toLowerCase().includes(q),
 		);
 		count.textContent = openingThread?'대화 여는 중…':loadingThreads.size?'CLI 동기화 중…':matches.length + ' / ' + all.length;
 		count.title=[...unavailableThreads].join(', ');
+		if(waiting)count.textContent+=' · 계정 조회 중';
+		if(unavailable)count.textContent+=' · 계정 목록 일부 실패';
 		if(unavailableThreads.size)count.textContent+=' · 일부 기록 로드 실패';
 		if(hidden&&!matches.length)el('p','현재 필터와 일치하는 숨긴 CLI 세션이 없습니다.',list);
 		else if (!matches.length)
-			el('p', loadingThreads.size?'이 폴더의 CLI 세션을 확인하고 있습니다.':filter&&filter!=='*'&&!all.some(s=>group.has(projectOf(data,s)))?'새 세션을 시작하거나 전체에서 기존 대화를 추가하세요.':all.length ? '검색 결과가 없습니다.' : unavailableThreads.size?count.title:'아직 저장된 대화가 없습니다.', list);
+			el('p', waiting?'다른 계정의 세션을 확인하고 있습니다.':loadingThreads.size?'이 폴더의 CLI 세션을 확인하고 있습니다.':filter&&filter!=='*'&&!all.some(s=>group.has(projectOf(data,s)))?'새 세션을 시작하거나 전체에서 기존 대화를 추가하세요.':all.length ? '검색 결과가 없습니다.' : unavailableThreads.size?count.title:'아직 저장된 대화가 없습니다.', list);
 		for (const s of matches){
 			const line=el('div','',list);line.className='projectChat';
 			historyRow(line, s, () => {
 				if(openingThread)return;
 				openHistoryRow(s);
 			},hidden);
+			const label=accountName(s);
+			if(label){
+				const tag=el('span',label,line.querySelector('.historyMeta'));
+				tag.className='historyProfile';
+				tag.title=label;
+				line.querySelector('.historyRow').title+=' · '+label;
+			}
 			if(hidden){
 				button(line,'복원',()=>{
 					const next=readProjects();
@@ -5075,12 +5120,18 @@ function showHistory(organizeCurrent=false) {
 		}
 	};
 	historyDraw=()=>draw(true);
+	for(const profile of others){
+		otherProfileRows(profile,requests.signal).then(rows=>extra.push(...rows),()=>unavailable++).finally(()=>{
+			waiting--;
+			if(panel.isConnected&&!requests.signal.aborted)draw(true);
+		});
+	}
 	const syncProjects=e=>{
 		if(e.key===projectStorage&&panel.isConnected){chooser.hidden=true;draw(true);}
 	};
 	window.addEventListener('storage',syncProjects);
 	$('popup').addEventListener('close',()=>window.removeEventListener('storage',syncProjects),{once:true});
-	$('popup').addEventListener('close',()=>{historyDraw=null;openingThread=null;},{once:true});
+	$('popup').addEventListener('close',()=>{requests.abort();historyDraw=null;openingThread=null;},{once:true});
 	draw();
 	search.focus();
 	if(organizeCurrent===true&&selected)chooseProject((recentProjectSession?.id===selected&&recentProjectSession)||store.find(s=>s.id===selected)||{
@@ -5257,9 +5308,9 @@ function connect() {
 			files = msg.files;
 			loadFiles=false;
 			if (pendingSource) {
-				const { file, line, column } = pendingSource;
+				const { file, line, column, end } = pendingSource;
 				pendingSource = null;
-				openSource(file, line, column);
+				openSource(file, line, column, [], false, end);
 			}
 			input();
 			return;
@@ -6066,7 +6117,7 @@ document.addEventListener('focusin', event => {
 	if (foreground() && event.target.closest('#workbench,#agents')) slot.focus = event.target;
 });
 slot.finish({
-	openFile:(file,line,column)=>openSource(file,line,column,[],true),
+	openFile:(file,line,column,end)=>openSource(file,line,column,[],true,end),
 	accounts:()=>chat?[shelf.accountState(1,()=>{layout.revealPrimary();setChat(true,false)}),$('secondChat')?.chatPeer?.accountState?.()].filter(Boolean):[],
 	protectedState: async (reload = false) => !!(layout.protectedState() || pending || busy || backgroundRuns.size || chatDrafts.size || (reload && terminals.size) || draft.value.trim() || uploads.length || await execute('studio.hasUnsaved')),
 	refresh:refreshTargets,

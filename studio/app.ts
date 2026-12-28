@@ -219,7 +219,7 @@ CommandsRegistry.registerCommand('studio.diffTokens', async (accessor, file: str
 
 CommandsRegistry.registerCommand(
 	'studio.openSource',
-	async (accessor, resource: URI, line: number, column: number) => {
+	async (accessor, resource: URI, line: number, column: number, end?: number) => {
 		if (!['studio','vscode-remote','revision'].includes(resource.scheme)) return;
 		const editor = accessor.get(IEditorService);
 		await accessor.get(IFileService).activateProvider(resource.scheme);
@@ -228,7 +228,10 @@ CommandsRegistry.registerCommand(
 			forceFile: true,
 			options: {
 				pinned: true,
-				selection: line ? { startLineNumber: line, startColumn: column || 1 } : undefined,
+				// Monaco clamps the final column to the model's real line length.
+				selection: line ? (end && end >= line
+					? { startLineNumber: line, startColumn: 1, endLineNumber: end, endColumn: 100000000 }
+					: { startLineNumber: line, startColumn: column || 1 }) : undefined,
 			},
 		});
 	},
