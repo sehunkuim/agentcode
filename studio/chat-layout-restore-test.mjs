@@ -6,7 +6,7 @@ const ui=await browser.newContext({viewport:{width:1600,height:900}});
 const origin='http://127.0.0.1:4173/';
 await ui.route('**/*',r=>{
  if(r.request().url()===origin+'chat-layout.js')return r.fulfill({path:'chat-layout.js'});
- return r.fulfill({contentType:'text/html',body:'<div id="split"></div><div id="agents"><header><strong></strong><button id="more"></button></header></div>'});
+ return r.fulfill({contentType:'text/html',body:'<div id="split"></div><div id="agents"><header><strong>Chat</strong><span id="place">Session title</span><button id="more"></button></header></div>'});
 });
 async function mount({host='atlas',root='/work',botId,background=false}={}){
  const p=await ui.newPage();
@@ -26,6 +26,7 @@ const state=p=>p.evaluate(()=>[document.getElementById('chatDock').style.width,
 try{
  const a=await mount();
  await a.click('#splitChat');
+ assert.equal(await a.locator('#agents header').innerText(),'Session title');
  await a.locator('#chatSash').press('ArrowRight');
  assert.deepEqual(await state(a),['950px','true','55']);
  await a.close();

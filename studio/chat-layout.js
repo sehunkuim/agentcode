@@ -1,9 +1,8 @@
 // A second chat owns its own conversation and socket, but uses the existing editor.
 export function chatLayout(context) {
  const {$,peer,active}=context;
- const title=$('agents').querySelector('header strong');
+ $('agents').querySelector('header strong')?.remove();
  if(peer){
-  title.textContent='Chat 2';
   $('closeChat').title='Hide second chat';
   $('closeChat').setAttribute('aria-label','Hide second chat');
   return;
@@ -34,7 +33,7 @@ export function chatLayout(context) {
  sash.tabIndex=0;
  const frame=document.createElement('iframe');
  frame.id='secondChat';
- frame.title='Chat 2';
+ frame.title='Second conversation';
  let expanded=false;
  sash.setAttribute('aria-orientation','vertical');
  function theme(){
@@ -147,7 +146,6 @@ export function chatLayout(context) {
    dock.append(sash,frame);
   }
   dock.classList.toggle('dual',on);
-  title.textContent=on?'Chat 1':'Chat';
   toggle.title=on?'Hide second chat':'Split chat';
   toggle.setAttribute('aria-label',toggle.title);
   toggle.setAttribute('aria-pressed',String(on));
