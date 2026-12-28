@@ -6,7 +6,8 @@ const browser=await chromium.launch({channel:'chrome'});
 const p=await browser.newPage({viewport:{width:1580,height:930}});
 p.setDefaultTimeout(45000);
 const w={host:'fixture',root:'/sandbox'}, ref='codex-thread',time=Date.now();
-const session={...w,id:'cached',ref,title:'First question',agent:'codex',time};
+const provider=process.argv[2]||'codex';
+const session={...w,id:'cached',ref,title:'First question',agent:provider,time};
 const turn={id:'turn',time,answer:'Done',prompt:'First question',changes:[],tools:[]};
 let title='CLI pipeline assessment',unexpected=0,deliver,reads=0;
 session.running=true;
@@ -23,10 +24,14 @@ try{
   const r=JSON.parse(message),send=obj=>ws.send(JSON.stringify(obj));
   if(r.op==='list')send({list:[session]});
   if(r.op==='get'){deliver=send;send({history:{...session,turns:[turn]}});}
+  if(r.op==='title'){
+   assert.equal(r.ref,ref);assert.equal(r.agent,provider);
+   send({ref,nativeTitle:!session.running&&++reads>=2?title:''});
+  }
   if(r.op==='threads'){
-   const named=!session.running&&r.agent==='codex'&&++reads>=2;
+   const named=!session.running&&r.agent===provider&&reads>=2;
    send({agent:r.agent,historyRequest:r.historyRequest,
-    threads:r.agent==='codex'?[{id:ref,time:time/1000,named,title:named?title:session.title}]:[]});
+    threads:r.agent===provider?[{id:ref,time:time/1000,named,title:named?title:session.title}]:[]});
   }
   if(r.op==='catalog')send({agent:r.agent,catalog:{models:[]}});
   if(r.op==='send')unexpected++;
@@ -43,6 +48,7 @@ try{
  assert.equal(await p.inputValue('#mode'),'full');
  await p.waitForSelector('#turn-turn');
  assert.equal(await p.locator('#turn-turn .question').textContent(),turn.prompt);
+ if(provider!=='agy'){
  title='Renamed in CLI';
  await p.fill('#draft','/resume');await p.press('#draft','Enter');
  await p.locator('.historyRow').filter({hasText:title}).waitFor();
@@ -51,5 +57,7 @@ try{
  await label();
  await p.reload();await label();
  assert.equal(unexpected,0);
- console.log('PASS Codex /resume title after import, CLI rename, dedup and reload, original prompt intact, no real send');
+ console.log(provider,'PASS /resume title after import, CLI rename, dedup and reload, original prompt intact, no real send');
+ }
+ assert.equal(unexpected,0);
 }finally{await browser.close()}

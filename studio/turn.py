@@ -658,6 +658,10 @@ def first_session_title(request,uid):
 	if not isinstance(uid,str) or not re.fullmatch(r'[\w-]{1,128}',uid) or request.get('isBot'):
 		return ''
 	try:
+		if request['agent']=='codex':
+			import runpy
+			names=globals().get('codex_names') or runpy.run_path(str(Path(__file__).with_name('rpc.py')))['codex_names']
+			return names({uid}).get(uid,'')
 		if request['agent']=='claude':
 			base=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
 			folder=base/re.sub('[^a-zA-Z0-9]','-',str(Path.cwd()))
@@ -1207,6 +1211,9 @@ def main():
 		args[-1:]=['-c','thread_unload_delay_secs=0','app-server']
 	configure_profile(request)
 	os.chdir(request['root'])
+	if request.get('query')=='title':
+		emit(nativeTitle=first_session_title(request,request.get('ref')))
+		return
 	if request.get('query')=='addons':
 		import runpy
 		module=globals().get('_addon_module') or runpy.run_path(str(Path(__file__).with_name('addons.py')))
@@ -1409,9 +1416,10 @@ def main():
 							block.clear()
 							block.update(type='text',text=markdown)
 				native_id=native_id or data.get('session_id') or data.get('conversation_id') or (data['result'].get('conversation_id') if isinstance(data.get('result'),dict) else None)
-				if data.get('type') in ('system','result','ai-title','custom-title','session_title','conversation_title'):
+				if data.get('type') in ('system','result','ai-title','custom-title','session_title','conversation_title','session_info_update'):
 					name=claude_title(data.get('customTitle') or data.get('aiTitle') or data.get('session_title')
-						or data.get('conversation_title') or (data.get('title') if data.get('subtype') in ('title','session_title') else None))
+						or data.get('conversation_title') or (data.get('title') if data.get('subtype') in ('title','session_title','conversation_title')
+						or data.get('type') in ('session_title','conversation_title','session_info_update') else None))
 					if name and name!=native_title:
 						native_title=name
 						emit(nativeTitle=name)

@@ -203,7 +203,8 @@ async function query(r){
   readline.createInterface({input:proc.stdout}).on('line',line=>{
    try{
     const obj=JSON.parse(line);
-    if(obj.catalog||obj.addons||obj.threads||obj.files||obj.transcript)result=obj;
+    if(obj.catalog||obj.addons||obj.threads||obj.files||obj.transcript||
+       (r.op==='title'&&typeof obj.nativeTitle==='string'))result=obj;
     if(history && (obj.warning||obj.data?.type==='error'))warning=String(obj.warning||obj.data.message).slice(0,400);
    }catch{}
   });
@@ -676,10 +677,11 @@ const legacyPid=Number(process.env.AGENTCODE_AGY_UPGRADE_PID);
 const secureService=process.argv.includes('--ssh-service');
 const upgrade=secureService||process.argv.includes('--upgrade-hosts');
 const addonsOnly=process.argv.includes('--addon-bridge');
-const port=addonsOnly?4191:secureService?4187:upgrade?4183:legacyPid&&authOnly?4181:legacyPid?4180:authOnly?4179:process.env.AGENTCODE_PROFILE_PORT==='4177'?4177:4174;
+const titlesOnly=process.argv.includes('--title-bridge');
+const port=titlesOnly?4194:addonsOnly?4191:secureService?4187:upgrade?4183:legacyPid&&authOnly?4181:legacyPid?4180:authOnly?4179:process.env.AGENTCODE_PROFILE_PORT==='4177'?4177:4174;
 // Each service owns its own recovery tickets. Never expose a capability in
 // a WebSocket response, send it as an SSH argument, or resubmit an old prompt.
-const tickets=port&&!authOnly&&!addonsOnly&&process.env.LOCALAPPDATA?
+const tickets=port&&!authOnly&&!addonsOnly&&!titlesOnly&&process.env.LOCALAPPDATA?
  path.join(process.env.LOCALAPPDATA,'agentcode','ssh-turns',String(port)):null;
 function discardTicket(id){
  if(tickets&&uuid.test(id))try{fs.unlinkSync(path.join(tickets,id+'.json'))}catch{}
@@ -785,7 +787,7 @@ if(legacyPid)setInterval(()=>{
 hub.on('connection',(ws,req)=>{
  ws.once('close',()=>ws.reviews?.subscribers.delete(ws));
  ws.on('error',()=>ws.terminate());
- if(!addonsOnly&&req.url==='/auth')return interactiveLogin(ws);
+ if(!addonsOnly&&!titlesOnly&&req.url==='/auth')return interactiveLogin(ws);
  if(authOnly)return ws.close();
  const send=o=>{if(ws.readyState===1)ws.send(JSON.stringify(o,stripSnapshot))};
  let readGeneration=0;
@@ -793,6 +795,7 @@ hub.on('connection',(ws,req)=>{
   let r,isQueue;
   try{
    r=JSON.parse(data);
+   if(titlesOnly&&r.op!=='title')return ws.close();
    if(addonsOnly&&r.op!=='addons')return ws.close();
    isQueue=['enqueue','queueEdit','queueRemove','queueNow','queueResume'].includes(r.op);
    if(['get','read','send'].includes(r.op))readGeneration++;
@@ -829,6 +832,18 @@ hub.on('connection',(ws,req)=>{
     const pair=item&&q.pair(r.reviewId);
     if(!pair)throw Error('Comparison expired');
     send({pair,file:item.file,turn:item.reviewId,reviewId:item.reviewId,reviewSession:ws.reviewSession});return;
+   }
+   if(r.op==='title'){
+    if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string'||!validId(r.ref)||r.bot)
+     throw Error('Invalid title request');
+    const {host,root,agent,account,ref}=r;
+    query({op:'title',host,root,agent,account,ref}).then(({nativeTitle})=>{
+     if(nativeTitle)for(const s of sessions.values()){
+      if(matches(s,r)&&s.host===host&&s.root===root&&s.agent===agent&&s.ref===ref)s.nativeTitle=nativeTitle;
+     }
+     send({nativeTitle,ref});
+    }).catch(()=>send({nativeTitle:'',ref}));
+    return;
    }
    if(['catalog','threads','read','files','addons'].includes(r.op)){
     if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string')throw Error('Invalid workspace');

@@ -4123,28 +4123,64 @@ agent.onchange = () => {
 };
 const remoteThreads=new Map(), loadingThreads=new Map(), unavailableThreads=new Set();
 let historyDraw,openingThread;
-// The CLI can publish a title before or after the first turn completes.
-// Coalesce with /resume and never poll during individual token updates.
-const titleJobs=new Map();
+// Look up a single native ID. Don't rescan entire SSH histories on each token.
+const titleJobs=new Map(), firstTitles=new Map();
+const titleKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account||'',s.ref]);
+function readFirstTitle(s,owner){
+	const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4194':owner.url;
+	return new Promise(resolve=>{
+		const ws=new WebSocket(url);
+		const timer=setTimeout(()=>finish(''),15000);
+		function finish(value){
+			clearTimeout(timer);
+			ws.onclose=ws.onmessage=ws.onerror=null;
+			ws.close();resolve(value);
+		}
+		ws.onclose=ws.onerror=()=>finish('');
+		ws.onopen=()=>{
+			const {host,root,agent,account,ref}=s;
+			ws.send(JSON.stringify({op:'title',host,root,agent,account,ref}));
+		};
+		ws.onmessage=e=>{
+			const msg=JSON.parse(e.data);
+			if(msg.ref===s.ref&&typeof msg.nativeTitle==='string')finish(msg.nativeTitle.trim());
+			else if(msg.error||msg.warning)finish('');
+		};
+	});
+}
 function watchFirstTitle(s,finished){
-	if(!s?.ref||s.bot||!['codex','claude'].includes(s.agent)||key(s)!==key(active))return;
+	if(!s?.ref||s.bot||!['codex','claude','agy'].includes(s.agent)||key(s)!==key(active))return;
 	const {id,agent:provider,account}=s,owner=chat,prior=titleJobs.get(id);
-	if(prior&&prior.ref===s.ref&&prior.finished===finished)return;
+	if(prior&&prior.ref===s.ref&&prior.finished===finished&&prior.owner===owner)return;
 	if(prior)clearTimeout(prior.timer);
 	titleJobs.delete(id);
 	if(cliTitle(s))return;
-	const job={ref:s.ref,finished};
-	const delays=finished?[350,3000,9000]:[1800];
-	const source=key(s)+s.agent;
+	const job={ref:s.ref,finished,owner};
+	const delays=finished?[400,3000,10000,20000]:[2200,9000,20000];
+	function current(){
+		const row=store.find(item=>item.id===id);
+		return titleJobs.get(id)===job&&chat===owner&&connected&&row&&!row.bot&&
+			titleKey(row)===titleKey(s)&&key(row)===key(active)&&!cliTitle(row)&&
+			(shelf.scope().account||'')===(account||'')&&!shelf.scope().bot?row:null;
+	}
 	function next(){
-		if(!delays.length){titleJobs.delete(id);return;}
-		job.timer=setTimeout(()=>{
-			const row=store.find(item=>item.id===id);
-			if(chat!==owner||!connected||!row||row.ref!==job.ref||cliTitle(row)||
-				(shelf.scope().account||'')!==(account||'')||shelf.scope().bot){
-				titleJobs.delete(id);return;
+		if(!delays.length||!current()){
+			if(titleJobs.get(id)===job)titleJobs.delete(id);
+			return;
+		}
+		job.timer=setTimeout(async()=>{
+			if(!current())return next();
+			const name=await readFirstTitle(s,owner).catch(()=>'');
+			const row=current();
+			if(name&&row){
+				if(firstTitles.size>=256)firstTitles.delete(firstTitles.keys().next().value);
+				firstTitles.set(titleKey(row),name);
+				linkProject({...row,nativeTitle:name});
+				drawRail();historyDraw?.();$('runningChats')?.refresh?.();
+			}else if(row&&finished&&provider!=='agy'&&delays.length===2){
+				// Some versions expose generated names only through thread/list.
+				loadRemoteHistory(active,provider);
 			}
-			if(!loadingThreads.has(source))loadRemoteHistory(active,provider);
 			next();
 		},delays.shift());
 	}
@@ -4172,7 +4208,7 @@ function cliTitle(s){
 		const row=result.byRef.get(s.ref);
 		if(row?.title&&row.named!==false)return row.title;
 	}
-	return s.nativeTitle||'';
+	return s.nativeTitle||firstTitles.get(titleKey(s))||'';
 }
 function rememberThreads(w,agent,threads){
 	const scope=shelf.scope();
@@ -4778,6 +4814,7 @@ window.addEventListener('storage',e=>{
 function linkProject(s){
 	if(!s.id)return;
 	const known=store.find(row=>row.id===s.id);
+	if(!s.nativeTitle&&known?.nativeTitle&&titleKey(known)===titleKey(s))s={...s,nativeTitle:known.nativeTitle};
 	if(!s.title&&(known?.title||s.turns?.[0]?.prompt))s={...s,title:known?.title||s.turns[0].prompt.slice(0,120)};
 	if(s.nativeTitle&&s.nativeTitle!==known?.nativeTitle){
 		const row=remoteThreads.get(key(s)+s.agent)?.byRef.get(s.ref);
@@ -5314,7 +5351,7 @@ function connect() {
 			showRecovery(s);
 			conversation = s.turns;
 			syncLegacyReviews();
-			if(conversation.length===1&&!conversation[0].login&&(busy||Date.now()-s.time<60000))
+			if(conversation.length===1&&!conversation[0].login)
 				watchFirstTitle(s,!busy);
 			if(msg.queue)drawQueue(msg.queue,msg.queuePaused);
 			else if(localQueues.has(selected))drainLocal(busy?null:conversation.at(-1));

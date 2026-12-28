@@ -110,9 +110,9 @@ body.workspaceAway #editorColumn {visibility:hidden;pointer-events:none}
 #accountPanel time {opacity:.8}
 #targets #hostList button[data-unread=true] {position:relative;color:var(--studio-editorWarning-foreground,#e9b949);background:color-mix(in srgb,#f4be35 11%,transparent)}
 #targets #hostList button[data-unread=true]::after {content:'';position:absolute;top:6px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--studio-editorWarning-foreground,#ffd34d);box-shadow:0 0 0 2px var(--studio-base)}
-/* Match the transparent webview document's color scheme. Chromium otherwise
-   paints an opaque white canvas over the notebook's themed list background. */
-#workbench .notebookOverlay iframe.webview {
+/* VS Code preloads transparent documents with the normal scheme. A dark
+   parent scheme makes Chromium paint an opaque white iframe canvas. */
+#workbench iframe.webview {
 	color-scheme: normal;
 }
 /* Give the native menu space before the command center takes the remaining width. */
