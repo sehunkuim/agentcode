@@ -28,7 +28,7 @@ try{
  }));
  await page.routeWebSocket(/\/ports$/,ws=>ws.onMessage(raw=>{
   const r=JSON.parse(raw);packets.push(r);
-  if(r.op==='forward')setTimeout(()=>ws.send(JSON.stringify({id:r.id,localPort:18080})),5500);
+  if(r.op==='forward')setTimeout(()=>ws.send(JSON.stringify({id:r.id,localPort:18080,webPort:18081})),5500);
  }));
  await page.goto('http://127.0.0.1:4173');
  await page.waitForSelector('#turn-link');
@@ -39,11 +39,11 @@ try{
  const ports=page.locator('.part.panel [role=tab]').filter({hasText:/^Ports/i}).first();
  await ports.waitFor({state:'attached'});
  await links.first().click();
- await page.context().route('http://127.0.0.1:18080/**',route=>route.fulfill({body:'PORT_OK',contentType:'text/html'}));
+ await page.context().route('http://127.0.0.1:18081/**',route=>route.fulfill({body:'PORT_OK',contentType:'text/html'}));
  const popup=page.waitForEvent('popup');
  await page.click('#openExternal');
  const tab=await popup;
- await tab.waitForURL('http://127.0.0.1:18080/app?q=1#chart');
+ await tab.waitForURL('http://127.0.0.1:18081/app?q=1#chart');
  assert.equal(await tab.innerText('body'),'PORT_OK');
  assert.equal(await tab.evaluate(()=>window.opener),null);
  await tab.close();
@@ -53,22 +53,23 @@ try{
    ?{document:{body:{}},location:{replace:url=>window.opened.push(url)},close(){}}
    :window.opened.push(href);
  });
- assert.equal(packets[0].host,session.host);assert.equal(packets[0].port,8080);
+ assert.equal(packets[0].browser,true);assert.equal(packets[0].host,session.host);assert.equal(packets[0].port,8080);
  await links.nth(1).click();await page.click('#openExternal');
  await page.waitForFunction(()=>window.opened.length===1);
- assert.equal((await page.evaluate(()=>window.opened))[0],'http://127.0.0.1:18080/test.py');
+ assert.equal((await page.evaluate(()=>window.opened))[0],'http://127.0.0.1:18081/test.py');
  await links.last().click();await page.click('#openExternal');
  assert.equal(packets.filter(x=>x.op==='forward').length,1);
  assert.equal((await page.evaluate(()=>window.opened))[1],'https://example.com/docs');
  if(!await ports.isVisible())await page.evaluate(()=>window.commands.executeCommand('workbench.action.togglePanel'));
  await ports.click();
- await page.locator('.part.panel').getByText(/18080/).first().waitFor();
+ await page.locator('.part.panel').getByText(/18081/).first().waitFor();
  const address=page.locator('.part.panel .ports-view-actionbar-cell-localaddress .label-name').first();
  await address.click();
  await page.waitForFunction(()=>window.opened.length===3);
- assert.equal((await page.evaluate(()=>window.opened))[2],'http://127.0.0.1:18080/');
+ assert.equal((await page.evaluate(()=>window.opened))[2],'http://127.0.0.1:18081/');
  await address.click({modifiers:['Control']});
  await page.waitForFunction(()=>window.opened.length===4);
+ assert.equal((await page.evaluate(()=>window.opened))[3],'http://127.0.0.1:18081/');
  assert.equal(packets.filter(x=>x.op==='forward').length,1);
  await page.evaluate(()=>window.commands.executeCommand('studio.closedPort','127.0.0.1',8080));
  await page.waitForTimeout(400);

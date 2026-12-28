@@ -4,7 +4,8 @@ import {once} from 'node:events';
 import net from 'node:net';
 import test from 'node:test';
 import {WebSocket, WebSocketServer} from 'ws';
-import {attachPorts} from './ports.mjs';
+import http from 'node:http';
+import {browserForward,attachPorts} from './ports.mjs';
 
 // A local child binds the requested listener exactly as ssh -L would, without
 // inspecting user SSH settings or opening a connection to a remote host.
@@ -122,4 +123,45 @@ test('timed-out login is stopped', async t => {
 	const {request, children} = await fixture(t, 300);
 	assert.match((await request({host:'stall'})).error, /초과/);
 	assert.ok(children[0].killed);
+});
+
+test('HTTP collision preserves the original loopback authority, paths, redirects and WS', async t => {
+	const backend=http.createServer((req,res)=>{
+		if(req.headers.host!=='127.0.0.1:1211')return res.writeHead(403).end();
+		if(req.url==='/go')return res.writeHead(302,{location:'http://localhost:1211/page?ok=1'}).end();
+		res.end(req.url);
+	});
+	const sockets=new WebSocketServer({server:backend});
+	sockets.on('connection',(ws,req)=>ws.send(req.headers.host));
+	backend.listen(0,'127.0.0.1');
+	await once(backend,'listening');
+	const local=backend.address().port;
+	const web=await browserForward(local,1211);
+	t.after(()=>{web.close();sockets.close();backend.close();});
+	assert.equal((await fetch('http://127.0.0.1:'+local+'/')).status,403);
+	const url='http://127.0.0.1:'+web.port;
+	const response=await fetch(url+'/go');
+	assert.equal(response.url,url+'/page?ok=1');
+	assert.equal(await response.text(),'/page?ok=1');
+	const status=await new Promise((resolve,reject)=>http.get(url,{headers:{host:'other.invalid'}},r=>{
+		r.resume();resolve(r.statusCode);
+	}).on('error',reject));
+	assert.equal(status,403);
+	const ws=new WebSocket('ws://127.0.0.1:'+web.port+'/stream');
+	assert.equal(String((await once(ws,'message'))[0]),'127.0.0.1:1211');
+	const closed=once(ws,'close');
+	web.close();
+	await closed;
+});
+
+test('browser companion closes with its tunnel, raw clients keep TCP forwarding', async t => {
+	const {request}=await fixture(t);
+	const port=await occupied(t);
+	const {localPort,webPort}=await request({port,browser:true});
+	assert.ok(webPort&&localPort!==webPort);
+	const socket=net.connect(localPort,'127.0.0.1');
+	assert.equal(String((await once(socket,'data'))[0]),'forwarded');
+	socket.destroy();
+	await request({op:'close'});
+	await assert.rejects(fetch('http://127.0.0.1:'+webPort+'/'));
 });

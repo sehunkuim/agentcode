@@ -1273,7 +1273,14 @@ if (native) window.addEventListener('studioSaved', ({detail: {resource, pair}}) 
 		send({ op: 'saved', file: rel(resource).slice(1), pair });
 });
 function createPortProvider(){
-	const tunnels=new Map(),pendingForwards=new Map();
+	const tunnels=new Map(),pendingForwards=new Map(),webPorts=new Map();
+	function browserUrl(url){
+		if(url.protocol==='http:'&&isLoopback(url.hostname)){
+			const mapped=webPorts.get(Number(url.port||80));
+			if(mapped){url.hostname='127.0.0.1';url.port=String(mapped);}
+		}
+		return url;
+	}
 	function disposeAll(){
 		for(const tunnel of tunnels.values())tunnel.dispose();
 	}
@@ -1290,6 +1297,7 @@ function createPortProvider(){
 			dispose(){
 				if(closed)return;
 				closed=true;tunnels.delete(port);
+				if(tunnel.webPort)webPorts.delete(tunnel.rawPort);
 				if(ws?.readyState===1)ws.send(JSON.stringify({op:'close',id}));
 				ws?.close();
 				for(const fn of listeners)fn();
@@ -1301,7 +1309,7 @@ function createPortProvider(){
 		if(active.host!=='Local'){
 			local=await new Promise((resolve,reject)=>{
 				// Warm upgrades keep older active terminal and chat workers alive.
-				const base=profileChat===undefined&&location.port==='4173'?'http://127.0.0.1:4190':sshLogins.has(active.host)?sshService:location.origin;
+				const base=profileChat===undefined&&location.port==='4173'?'http://'+location.hostname+':4193':sshLogins.has(active.host)?sshService:location.origin;
 				ws=new WebSocket(new URL('/ports',base.replace(/^http/,'ws')));
 				const timer=setTimeout(()=>failed('SSH 포트 전달 시간이 초과되었습니다.'),35000);
 				function failed(reason){
@@ -1316,7 +1324,7 @@ function createPortProvider(){
 					reject(Error(reason));
 				}
 				ws.onclose=()=>failed('포트 전달 연결이 종료되었습니다. Ports에서 다시 시도하세요.');
-				ws.onopen=()=>ws.send(JSON.stringify({op:'forward',id,host:active.host,port,
+				ws.onopen=()=>ws.send(JSON.stringify({op:'forward',id,host:active.host,port,browser:protocol==='http',
 					localPort:localAddressPort&&localAddressPort!==port?localAddressPort:undefined}));
 				ws.onmessage=e=>{
 					const reply=JSON.parse(e.data);
@@ -1324,6 +1332,11 @@ function createPortProvider(){
 					if(reply.error||reply.closed)return failed(reply.error||'포트 전달이 종료되었습니다.');
 					if(!Number.isInteger(reply.localPort)||reply.localPort<1||reply.localPort>65535)return failed('로컬 포트를 확인할 수 없습니다.');
 					clearTimeout(timer);
+					if(Number.isInteger(reply.webPort)&&reply.webPort>0&&reply.webPort<=65535){
+						tunnel.rawPort=reply.localPort;
+						tunnel.webPort=reply.webPort;
+						webPorts.set(reply.localPort,reply.webPort);
+					}
 					opened=true;resolve(reply.localPort);
 				};
 			});
@@ -1343,13 +1356,21 @@ function createPortProvider(){
 		return pendingForwards.get(port);
 	}
 	window.addEventListener('pagehide',disposeAll);
-	return {tunnelFactory,forward,disposeAll};
+	return {tunnelFactory,forward,disposeAll,browserUrl};
 }
 function isLoopback(host){
 	return ['localhost','127.0.0.1','0.0.0.0','[::1]','::1','[::]','::'].includes(host.toLowerCase());
 }
 const studioPorts=peer?parent.studioPorts:(window.studioPorts=createPortProvider());
 if(!peer)create($('workbench'), {
+	resolveExternalUri:async resource=>{
+		if(resource.scheme!=='http')return resource;
+		const url=webUrl(resource.toString());
+		if(!url)return resource;
+		const before=url.href;
+		studioPorts.browserUrl(url);
+		return url.href===before?resource:URI.parse(url.href);
+	},
 	tunnelProvider:{tunnelFactory:studioPorts.tunnelFactory,features:{public:false,elevation:false,protocol:true,privacyOptions:[]}},
 	webviewEndpoint: runtime.webviewEndpoint,
 	...(desktopExtensions ? {
@@ -2659,7 +2680,7 @@ if(!peer)$('workbench').addEventListener('click',event=>{
 	const url=webUrl(cell.getAttribute('aria-label')||cell.textContent.trim());
 	if(!url||!isLoopback(url.hostname))return;
 	event.preventDefault();event.stopPropagation();
-	if(event.detail<2)window.open(url.href,'_blank','noopener,noreferrer');
+	if(event.detail<2)window.open(studioPorts.browserUrl(url).href,'_blank','noopener,noreferrer');
 },true);
 function webUrl(value){
 	if(/^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?:[/?#]|$)/i.test(value))value='http://'+value;
@@ -2709,6 +2730,7 @@ function chooseWebLink(value){
 				if(!card.isConnected||!$('popup').open)return;
 				url.hostname='127.0.0.1';
 				url.port=local.split(':').at(-1);
+				studioPorts.browserUrl(url);
 				address.textContent=url.href;
 				forwarded=true;
 				if(!inIDE&&!tab&&!window.top.agentcodeNativeZoom){

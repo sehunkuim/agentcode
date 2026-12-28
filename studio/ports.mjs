@@ -1,3 +1,4 @@
+import http from 'node:http';
 import net from 'node:net';
 import {knownHost, spawnSsh} from './backend.mjs';
 
@@ -27,6 +28,80 @@ function reserve(port) {
 	});
 }
 
+// Raw TCP forwarding stays available for tools and TLS. HTTP links need the
+// original authority when SSH had to choose a different local port.
+export async function browserForward(localPort, remotePort) {
+	if (!isPort(localPort) || !isPort(remotePort)) throw Error('Invalid port');
+	const original = loopback + ':' + remotePort;
+	const sockets = new Set();
+	let address;
+	const server = http.createServer();
+	const track = socket => {
+		sockets.add(socket);
+		socket.once('close', () => sockets.delete(socket));
+	};
+	server.on('connection', track);
+	function forward(req, res, head) {
+		const upgrade = head !== undefined;
+		const fail = code => {
+			if (upgrade || res.headersSent) return res.destroy();
+			res.writeHead(code, {'Connection':'close'}).end();
+		};
+		if (!address || ![address, address.replace(loopback,'localhost')].includes(req.headers.host)
+			|| !req.url.startsWith('/') || req.url.startsWith('//')) return fail(403);
+		const headers = {...req.headers, host: original};
+		if (headers.origin === 'http://' + req.headers.host) headers.origin = 'http://' + original;
+		if (!upgrade) {
+			delete headers.upgrade;
+			headers.connection = 'close';
+		} else if (headers.upgrade?.toLowerCase() !== 'websocket') return fail(400);
+		const upstream = http.request({host:loopback, port:localPort, path:req.url,
+			method:req.method, headers, agent:false});
+		upstream.on('socket', track);
+		upstream.on('error', () => fail(502));
+		res.once('close', () => upstream.destroy());
+		upstream.on('response', reply => {
+			if (upgrade) { reply.destroy(); return fail(502); }
+			const out = {...reply.headers};
+			if (out.location) out.location = out.location.replace(
+				new RegExp('^http://(?:localhost|127\\.0\\.0\\.1):'+remotePort+'(?=[/?#]|$)','i'),
+				'http://'+req.headers.host);
+			reply.on('error', () => res.destroy());
+			res.writeHead(reply.statusCode, out);
+			reply.pipe(res);
+		});
+		if (upgrade) {
+			upstream.on('upgrade', (reply, socket, initial) => {
+				if (res.destroyed) return socket.destroy();
+				res.on('error', () => socket.destroy());
+				socket.on('error', () => res.destroy());
+				res.once('close', () => socket.destroy());
+				socket.once('close', () => res.destroy());
+				res.write('HTTP/1.1 101 Switching Protocols\r\n');
+				for (let i=0;i<reply.rawHeaders.length;i+=2)
+					res.write(reply.rawHeaders[i]+': '+reply.rawHeaders[i+1]+'\r\n');
+				res.write('\r\n');
+				if (initial.length) res.write(initial);
+				if (head.length) socket.write(head);
+				res.pipe(socket).pipe(res);
+			});
+			upstream.end();
+		} else req.pipe(upstream);
+	}
+	server.on('request', forward);
+	server.on('upgrade', forward);
+	await new Promise((resolve,reject)=>{
+		server.once('error',reject);
+		server.listen(0,loopback,resolve);
+	});
+	const port = server.address().port;
+	address = loopback + ':' + port;
+	return {port, close(){
+		server.close();
+		for (const socket of sockets) socket.destroy();
+	}};
+}
+
 function reason(stderr, connected) {
 	if (connected) return 'SSH 연결이 종료되어 포트 전달이 중단되었습니다.';
 	if (/Permission denied|Authentication failed|Host key verification failed/i.test(stderr))
@@ -49,13 +124,14 @@ export function attachPorts(ws, {allowed = knownHost, launch = spawnSsh, timeout
 		tunnels.delete(id);
 		clearTimeout(tunnel.timer);
 		reserved.delete(localPort);
+		tunnel.web?.close();
 		if (child && child.exitCode === null && child.signalCode === null) {
 			child.stdin.end();
 			child.kill();
 		}
 		send(error ? {id, error} : {id, closed:true});
 	}
-	async function start(tunnel, {host, port, localPort}) {
+	async function start(tunnel, {host, port, localPort, browser}) {
 		const {id} = tunnel;
 		const current = () => tunnels.get(id) === tunnel;
 		const local = await reserve(localPort ?? port) ?? (localPort === undefined && current() ? await reserve(0) : null);
@@ -77,13 +153,20 @@ export function attachPorts(ws, {allowed = knownHost, launch = spawnSsh, timeout
 		child.once('exit', failed);
 		child.stdin.on('error', failed);
 		child.stderr.on('data', data => { if (!connected) stderr = (stderr + data).slice(-4096); });
-		child.stdout.on('data', data => {
+		child.stdout.on('data', async data => {
 			if (connected || !current()) return;
 			stdout += data;
 			if (stdout.split(/\r?\n/).slice(0, -1).includes(ready)) {
 				connected = true;
 				clearTimeout(tunnel.timer);
-				send({id, localPort:local});
+				if(browser===true&&local!==port){
+					try {
+						const web=await browserForward(local,port);
+						if(!current())return web.close();
+						tunnel.web=web;
+					} catch { return stop(tunnel,'HTTP 포트 전달을 시작할 수 없습니다.'); }
+				}
+				send({id, localPort:local, webPort:tunnel.web?.port});
 			}
 			stdout = stdout.slice(-(ready.length + 1));
 		});
