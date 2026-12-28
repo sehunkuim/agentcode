@@ -280,7 +280,10 @@ export function consume(s,t,d){
  }
  if(d.type==='result'&&!d.is_error&&!t.answer&&typeof d.result==='string')t.answer=d.result;
  const step=d.step_update;
- if(step?.step_type==='agent_response'&&step.text_delta)t.answer+=step.text_delta;
+ if(step?.step_type==='agent_response'&&step.text_delta){
+  t.answer+=step.text_delta;
+  if(step.from_transcript)t.fromTranscript=true;
+ }
  if(step?.step_type==='tool')tool(step.tool_name);
  if(d.event==='result'&&d.result?.response&&!t.answer)t.answer=d.result.response;
  if(d.type==='turn.failed'||d.is_error||d.result?.status==='ERROR'||d.type==='error'){

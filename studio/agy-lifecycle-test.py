@@ -29,19 +29,20 @@ try:
             child=subprocess.Popen([sys.executable,'-c','import time;from pathlib import Path;time.sleep(4);Path("done").touch()'])
             send(step_update=dict(step_type='tool',step_index=1,tool_name='run_command',state='DONE',
                                   tool_info=dict(output='Running in background')))
-        if prompt in ('timer','stop','final'):
+        if prompt in ('timer','stop','final','download'):
+            tool='run_command' if prompt=='download' else 'schedule'
             with path.open('a') as log:
-                for row in [dict(source='USER_EXPLICIT',type='USER_INPUT',content=prompt),
-                            dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',tool_calls=[dict(name='schedule')]),
+                for row in [dict(source='USER_EXPLICIT',type='USER_INPUT',content='<USER_REQUEST>\n'+prompt+'\n</USER_REQUEST>\n<ADDITIONAL_METADATA>demo</ADDITIONAL_METADATA>'),
+                            dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',tool_calls=[dict(name=tool)]),
                             dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',thinking='do not forward',content='sample reply')]:
                     print(json.dumps(row),file=log)
-            send(step_update=dict(step_type='tool',step_index=2,tool_name='schedule',state='ACTIVE',
+            send(step_update=dict(step_type='tool',step_index=2,tool_name=tool,state='ACTIVE',
                                   tool_info=dict(parameters=dict(DurationSeconds='240',Prompt='do not forward'))))
             time.sleep(3)
             for delta in (() if prompt=='final' else ('sample ','reply',' extra')):
                 send(step_update=dict(step_type='agent_response',text_delta=delta))
-            send(step_update=dict(step_type='tool',step_index=2,tool_name='schedule',state='DONE'))
-        send(event='result',result=dict(conversation_id=sid,response=('sample reply extra' if prompt in ('timer','final') else str(os.getpid())),status='OK'))
+            send(step_update=dict(step_type='tool',step_index=2,tool_name=tool,state='DONE'))
+        send(event='result',result=dict(conversation_id=sid,response=('sample reply extra' if prompt in ('timer','final','download') else str(os.getpid())),status='OK'))
 finally:
     if child and child.poll() is None:
         child.terminate()
@@ -71,16 +72,17 @@ def run(adapter):
                 for line in proc.stdout:
                     event=json.loads(line)
                     events.append(event)
-                    if prompt in ('stop','timer','final') and event.get('data',{}).get('step_update',{}).get('text_delta'):
+                    if prompt in ('stop','timer','final','download') and event.get('data',{}).get('step_update',{}).get('text_delta'):
                         if not any(e.get('data',{}).get('step_update',{}).get('text_delta') for e in events[:-1]):
                             assert event['data']['step_update']['text_delta']=='sample reply'
                     if prompt=='stop' and event.get('data',{}).get('step_update',{}).get('text_delta'):
                         print('stop',file=proc.stdin,flush=True)
                 assert not proc.wait(timeout=6) or prompt=='stop'
             assert 'do not forward' not in str(events),[list(e) for e in events if 'do not forward' in str(e)]
-            if prompt in ('timer','stop','final'):
+            if prompt in ('timer','stop','final','download'):
                 activity=next(e['activity'] for e in events if 'activity' in e)
-                assert activity['durationSeconds']==240
+                if prompt=='download':assert activity['type']=='commandExecution'
+                else:assert activity['durationSeconds']==240
                 text=''.join(e.get('data',{}).get('step_update',{}).get('text_delta','') for e in events)
                 assert text==('sample reply' if prompt=='stop' else 'sample reply extra'),repr(text)
                 return
@@ -102,6 +104,8 @@ def run(adapter):
             time.sleep(.1)
         assert (root/'done').exists()
         print('PASS job completed across turns, scheduled reply shown once')
+        ask('download')
+        print('PASS background download reply before tool exit, no duplicate deltas')
         ask('final')
         ask('stop')
         print('PASS stop retains reply before timer expires')

@@ -976,8 +976,8 @@ def agy_transcript(sid):
 
 
 def agy_wait_text(sid, prompt, started, previous=None):
-	# The schedule tool can suppress stdout for minutes after a public reply
-	# has already been committed. Never read thought fields or other turns.
+	# Background commands and timers can hold stdout open long after a public
+	# answer was committed. Return only this exact request's completed text.
 	try:
 		path=agy_transcript(sid)
 		if not path or not path.is_file():return ''
@@ -988,18 +988,18 @@ def agy_wait_text(sid, prompt, started, previous=None):
 			if f.tell():f.readline()
 			lines=f.readlines()
 		answer=[]
-		scheduled=False
 		for line in reversed(lines):
 			row=json.loads(line)
 			kind=row.get('type')
 			if row.get('source')=='USER_EXPLICIT' and kind=='USER_INPUT':
-				if not scheduled or not prompt or prompt.strip() not in str(row.get('content','')):return ''
+				text=str(row.get('content',''))
+				match=re.search(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>',text,re.S)
+				if not prompt or (match[1] if match else text).strip().replace('\r\n','\n')!=prompt.strip().replace('\r\n','\n'):return ''
 				return '\n\n'.join(reversed(answer))
 			if row.get('source')!='MODEL' or kind!='PLANNER_RESPONSE' or row.get('status')!='DONE':continue
-			if any(c.get('name')=='schedule' for c in row.get('tool_calls') or []):
-				scheduled=True
-			elif not scheduled and not row.get('tool_calls') and isinstance(row.get('content'),str):
-				answer.append(row['content'].strip())
+			if not row.get('tool_calls') and isinstance(row.get('content'),str):
+				text=row['content'].strip()
+				if text and (not answer or answer[-1]!=text):answer.append(text)
 	except (OSError,ValueError,TypeError,AttributeError):
 		pass
 	return ''
@@ -1085,11 +1085,20 @@ def agy_serve(req,peer):
 					if cli.poll() is None:cli.terminate()
 					return
 				if waiting and time.monotonic()>=next_check:
-					text=agy_wait_text(sid,prompt,started,previous) if not sent and not preview else ''
+					# Re-parse only when the on-disk transcript changes.
+					path=agy_transcript(sid)
+					stamp=None
+					if path:
+						try:
+							st=path.stat()
+							stamp=(st.st_size,st.st_mtime_ns)
+						except OSError:pass
+					text=agy_wait_text(sid,prompt,started,previous) if stamp and stamp!=previous and not sent and not preview else ''
+					previous=stamp or previous
 					if text and not preview and not sent:
 						preview=text
 						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
-							step_type='agent_response',text_delta=text))).encode()+b'\n')
+							step_type='agent_response',text_delta=text,from_transcript=True))).encode()+b'\n')
 					if preview or sent:waiting=False
 					else:next_check=time.monotonic()+(2 if time.time()-started<30 else 10)
 				if cli.stderr in ready:
@@ -1114,9 +1123,9 @@ def agy_serve(req,peer):
 					if not isinstance(step,dict):step={}
 					if step.get('step_type')=='tool':
 						name=step.get('tool_name')
-						if name=='schedule':
-							waiting=not preview and not sent
-							next_check=0
+						if not waiting and not preview and not sent:
+							waiting=True
+							next_check=time.monotonic()+(0 if name=='schedule' else 2)
 						if name=='run_command':
 							ran=True
 					elif step.get('step_type')=='agent_response' and step.get('text_delta'):
@@ -1128,7 +1137,7 @@ def agy_serve(req,peer):
 								step['text_delta']=delta[len(match):]
 								raw=json.dumps(data).encode()
 						sent+=delta
-					# Some versions put the post-timer answer only in result.
+					# Some versions put the final answer only in result.
 					# The legacy bridge otherwise drops it once a preview exists.
 					final=result.get('response')
 					if (data.get('event')=='result' and preview and isinstance(final,str)

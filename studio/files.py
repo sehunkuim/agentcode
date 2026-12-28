@@ -159,7 +159,65 @@ def explorer_trash(root, path, request):
     return dict(receipt=receipt,location=str(store))
 
 
+def agy_replies(r):
+    """Recover public replies only. Never send native logs or tool payloads to the renderer."""
+    from datetime import datetime
+    import hashlib
+    ref,account=r.get('ref'),r.get('account')
+    uuid=r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    if not isinstance(ref,str) or not re.fullmatch(uuid,ref) or r.get('bot'):return {}
+    parts=[]
+    if account:
+        if not isinstance(account,str) or not re.fullmatch(uuid,account):return {}
+        host=base64.urlsafe_b64encode(r['host'].encode()).decode().rstrip('=')
+        parts=['.agentcode','accounts','host-'+host,'agy',account]
+    requests=r.get('turns') or []
+    if not isinstance(requests,list) or not 1<=len(requests)<=24:return {}
+    path=Path.home()
+    for part in (*parts,'.gemini','antigravity-cli','brain',ref,'.system_generated','logs','transcript.jsonl'):
+        path=path/part
+        if path.is_symlink():return {}
+    if not path.is_file():return {}
+    rows={}
+    with path.open('rb') as f:
+        stat=os.fstat(f.fileno())
+        stamp=str(stat.st_mtime_ns)+'-'+str(stat.st_size)
+        if r.get('stamp')==stamp:return dict(stamp=stamp)
+        f.seek(max(0,stat.st_size-2097152))
+        if f.tell():f.readline()
+        target=None
+        for line in f:
+            try:row=json.loads(line)
+            except ValueError:
+                target=None
+                continue
+            if not isinstance(row,dict):continue
+            if row.get('source')=='USER_EXPLICIT':
+                target=None
+                if row.get('type')!='USER_INPUT':continue
+                text=str(row.get('content',''))
+                match=re.search(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>',text,re.S)
+                prompt=(match[1] if match else text).strip().replace('\r\n','\n')
+                fingerprint=hashlib.sha256(prompt.encode()).hexdigest()
+                try:at=int(datetime.fromisoformat(row['created_at'].replace('Z','+00:00')).timestamp()*1000)
+                except (ValueError,AttributeError,KeyError,OverflowError):continue
+                candidates=[(abs(at-t['time']),i) for i,t in enumerate(requests) if isinstance(t,dict)
+                    and t.get('hash')==fingerprint and type(t.get('time')) is int and -30000<=at-t['time']<=90000]
+                if candidates:
+                    distance,i=min(candidates)
+                    if i not in rows or distance<rows[i][0]:
+                        rows[i]=(distance,[])
+                        target=rows[i][1]
+                continue
+            if (target is not None and row.get('source')=='MODEL' and row.get('type')=='PLANNER_RESPONSE'
+                and row.get('status')=='DONE' and not row.get('tool_calls') and isinstance(row.get('content'),str)):
+                text=row['content'].strip()
+                if text and (not target or text!=target[-1]):target.append(text)
+    return dict(stamp=stamp,replies={str(i):'\n\n'.join(lines)[:120000] for i,(_,lines) in rows.items() if lines})
+
+
 def dispatch(r):
+    if r['op']=='agyReplies':return agy_replies(r)
     if r['op']=='botBase': return bot_base(r['host']!='Local')
     root = Path(r['root']).expanduser().resolve(strict=True)
     if not root.is_dir():

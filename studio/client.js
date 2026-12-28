@@ -2025,7 +2025,7 @@ function syncRunStatus(){
 	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
 	const scheduled=live?.type==='schedule'||live?.label==='schedule';
 	runWake=scheduled&&!approval&&!recovering&&live.durationSeconds&&live.startedAt?live.startedAt+live.durationSeconds*1000:0;
-	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.phase==='thinking'?'생각 중':
+	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'?'생각 중':
 		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
@@ -3660,9 +3660,10 @@ function renderTurn(t, working, target=stream) {
 	const emptyReply=!answer.trim()&&!working&&!t.stopped;
 	const denied=emptyReply&&Object.values(t.activities||{}).some(deniedAction);
 	const oldEmpty=t.error==='No response received. Check your agent account.';
+	const recoveredError=t.recoveredReply&&(oldEmpty||t.error==='에이전트가 작업 후 최종 답변을 보내지 않았습니다.'||t.error==='에이전트가 빈 응답을 반환했습니다.');
 	const message=t.stopped?(t.stopReason==='queue'?'다음 메시지를 바로 보내기 위해 이전 요청을 중지했습니다.':
 		t.stopReason==='user'?'중지 요청으로 실행을 종료했습니다.':'중지 신호로 실행이 끝났습니다.'):
-		oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
+		recoveredError?'':oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
 	if(!working&&t.background)el('small','응답 종료 시 서버에서 백그라운드 작업을 계속 실행했습니다.',wrap);
 	if(emptyReply&&/already has an active writer|작업이 끝나면 다시 보내 주세요/.test(message||t.warning||'')){
 		const note=el('div','',wrap);
@@ -3751,6 +3752,7 @@ function empty() {
 const chatDrafts=new Map(),backgroundRuns=new Map();
 let foregroundSession;
 function leaveSession(){
+	clearTimeout(previewSession?.replyTimer);
 	if(!selected)return;
 	if(draft.value||uploads.length||context)
 		chatDrafts.set(selected,{text:draft.value,files:uploads.map(x=>x.file),context});
@@ -3917,6 +3919,62 @@ function applyRecordedEdits(turn,session){
 	}
 	return changed;
 }
+// A pre-upgrade bridge or an interrupted SSH turn can have activity but no
+// text. Match the provider's public reply by scoped session, prompt and time.
+// Only visible, unanswered live turns get retries. Never resubmit a prompt.
+function recoverAgyReplies(history=false){
+	const session=previewSession;
+	if(!session||session.id!==selected||session.agent!=='agy'||!connected||session.readingReplies)return;
+	const owner=conversation,scope={host:active.host,root:active.root,account:foregroundSession?.account};
+	const current=()=>previewSession===session&&selected===session.id&&owner===conversation&&
+		connected&&scope.host===active.host&&scope.root===active.root&&scope.account===foregroundSession?.account;
+	const missing=t=>t&&!t.login&&t.time&&t.prompt&&!t.answer?.trim()&&!t.partial?.trim();
+	const retry=()=>{
+		if(!current()||!busy||!missing(owner.at(-1))||session.replyTimer)return;
+		session.replyTimer=setTimeout(()=>{
+			session.replyTimer=null;
+			if(!current())return;
+			if(document.hidden||!foreground()||$('agents').hidden){retry();return;}
+			recoverAgyReplies();
+		},12000);
+	};
+	if(history){clearTimeout(session.replyTimer);session.replyTimer=null;}
+	else if(session.replyTimer||!missing(owner.at(-1)))return;
+	const latest=owner.at(-1)?.id;
+	if(!history&&busy&&session.checkedTurn!==latest){
+		session.checkedTurn=latest;
+		retry();return;
+	}
+	session.checkedTurn=latest;
+	const targets=(history?owner.slice(-24):owner.slice(-1)).filter(missing);
+	if(!targets.length)return;
+	session.readingReplies=true;
+	void (async()=>{
+		const turns=await Promise.all(targets.map(async t=>{
+			const bytes=new TextEncoder().encode(t.prompt.trim().replaceAll('\r\n','\n'));
+			const digest=await crypto.subtle.digest('SHA-256',bytes);
+			return {time:t.time,hash:Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')};
+		}));
+		if(!current())return;
+		const key=targets.map(t=>t.id).join('/');
+		const stamp=key===session.replyKey?session.replyStamp:undefined;
+		const {value}=await api('agyReplies',{...scope,ref:session.ref,turns,stamp},hostUpgrade||'',AbortSignal.timeout(10000));
+		if(!current()||!value)return;
+		session.replyKey=key;session.replyStamp=value.stamp;
+		for(const [i,answer] of Object.entries(value.replies||{})){
+			const target=targets[i];
+			const t=target&&owner.find(row=>row.id===target.id&&row.time===target.time&&row.prompt===target.prompt);
+			if(!missing(t)||typeof answer!=='string'||!answer.trim())continue;
+			t.answer=answer;t.recoveredReply=answer;t.fromTranscript=true;
+			if(!$('turn-'+t.id))continue;
+			const restore=readingAnchor(t.id);
+			renderTurn(t,busy&&t===owner.at(-1));
+			restore?.();
+		}
+		if(value.replies&&Object.keys(value.replies).length){syncRunStatus();scrollEnd();}
+	})().catch(()=>{}).finally(()=>{session.readingReplies=false;retry();});
+}
+
 function recoverEdits(label){
 	const session=previewSession;
 	if(!session||session.id!==selected||!connected||busy&&session.agent==='claude')return;
@@ -5503,6 +5561,7 @@ function connect() {
 			busy = s.running;
 			showRecovery(s);
 			conversation = s.turns;
+			if(s.agent==='agy')recoverAgyReplies(true);
 			syncLegacyReviews();
 			if(conversation.length===1&&!conversation[0].login)
 				watchFirstTitle(s,!busy);
@@ -5525,6 +5584,9 @@ function connect() {
 		if(!msg.session.running)$('runningChats')?.refresh?.();
 		const t = msg.turn,
 			prev = conversation.at(-1);
+		if(prev?.id===t.id&&prev.recoveredReply&&prev.recoveredReply.startsWith(visibleAnswer(t).trim())){
+			t.answer=prev.recoveredReply;t.partial='';t.recoveredReply=prev.recoveredReply;t.fromTranscript=true;
+		}
 		rememberPositions(t,prev);
 		if(previewSession?.id===selected)applyRecordedEdits(t,previewSession);
 		const wasBusy=busy;
@@ -5541,6 +5603,7 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
+		if(msg.session.agent==='agy'&&!t.answer&&!t.partial)recoverAgyReplies(!busy);
 		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
 		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {
