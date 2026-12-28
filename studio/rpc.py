@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import base64
 import tempfile
 from urllib.parse import quote
@@ -217,6 +218,9 @@ def rpc(child, req, emit, cancel):
 	primary=None
 	native_name=None
 	workers={}
+	commands={}
+	preview_bytes=0
+	next_sample=0
 	history_rows = {}
 	history_cursors = set()
 	def same_workspace(value):
@@ -461,12 +465,38 @@ def rpc(child, req, emit, cancel):
 		elif method=='thread/name/updated' and primary and target==primary:
 			native_name=codex_title(p.get('threadName') or p.get('name'))
 			emit(nativeTitle=native_name)
+		elif method=='item/commandExecution/terminalInteraction':
+			# An empty write polls the process. Never forward terminal input.
+			if current and p.get('turnId')==current and p.get('stdin')=='':
+				emit(phase='terminalWait')
+		elif method=='item/commandExecution/outputDelta':
+			# Keep a small tail even during high-throughput commands. The terminal
+			# event below remains authoritative and flushes any unsent last chunk.
+			uid=p.get('itemId')
+			state=commands.get(uid)
+			delta=p.get('delta')
+			if not state or not isinstance(delta,str) or not delta: continue
+			if current and p.get('turnId',current)!=current: continue
+			state['tail']=(state['tail']+delta[-3200:])[-3200:]
+			now=time.monotonic()
+			if now>=state['next'] and now>=next_sample:
+				# The SSH replay log also carries these previews. For verbose
+				# multi-hour jobs share a smaller sample budget across commands.
+				sampling=preview_bytes>=8*1024*1024
+				preview=dict(id=uid,tail=state['tail'][-(320 if sampling else 1600):])
+				emit(commandOutput=preview)
+				preview_bytes+=len(json.dumps(preview))+24
+				state['next']=now+1
+				if sampling:next_sample=now+10
 		elif method == 'item/agentMessage/delta':
 			emit(delta=p.get('delta',''))
 		elif method in ('item/started','item/completed'):
 			item=p['item']
 			kind=item['type']
-			if kind=='agentMessage' and method=='item/completed':
+			if kind=='reasoning':
+				# Forward lifecycle only, never reasoning content.
+				emit(phase='thinking' if method=='item/started' else 'waiting')
+			elif kind=='agentMessage' and method=='item/completed':
 				emit(message=item.get('text',''))
 			elif kind=='imageGeneration':
 				emit(activity=dict(id=item['id'],type=kind,label='이미지 생성',status=item.get('status','inProgress')))
@@ -477,7 +507,16 @@ def rpc(child, req, emit, cancel):
 				if item.get('tool')!='spawnAgent' and item.get('status')=='failed':
 					emit(activity=codex_activity(item,'failed'))
 			elif kind in ('commandExecution','fileChange','mcpToolCall','webSearch','imageView'):
-				emit(activity=codex_activity(item,method.split('/')[1]))
+				event=codex_activity(item,method.split('/')[1])
+				if kind=='commandExecution':
+					uid=item['id']
+					if method=='item/started':
+						commands[uid]=dict(tail='',next=0)
+						if len(commands)>100:del commands[next(iter(commands))]
+					else:
+						state=commands.pop(uid,None)
+						if state and not event['output']:event['output']=state['tail']
+				emit(activity=event)
 		elif method=='turn/plan/updated':
 			emit(plan=p.get('plan',[]))
 		elif method=='thread/tokenUsage/updated':

@@ -2542,6 +2542,24 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 .projectPane .projectSessionInfo .railTitle {display:block;max-width:100%}
 
 #decision textarea {min-height:90px;max-height:40vh;resize:vertical}
+#agents .events.singleLive[open]>summary,#agents .events.singleLive .eventList[open]>summary {display:none}
+#agents .events.singleLive .eventList {padding-left:0}
+#agents .runStatus {
+ display:flex;align-items:center;gap:7px;flex:none;height:26px;min-width:0;margin:0 13px;
+ font:12px/18px 'Segoe UI','Malgun Gothic',sans-serif;color:var(--studio-ink);white-space:nowrap;
+ font-variant-numeric:tabular-nums;overflow:hidden
+}
+#agents .runStatus[hidden],#agents .runStatus button[hidden],#agents .runStatus small:empty {display:none}
+#agents .runStatus::before {content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--studio-textLink-foreground,#58a6ff)}
+#agents .runStatus.needsInput::before {background:var(--studio-editorWarning-foreground,#dba047)}
+#agents .runStatus span,#agents .runStatus small {overflow:hidden;text-overflow:ellipsis}
+#agents .runStatus time,#agents .runStatus small {font-size:11.5px;color:var(--studio-descriptionForeground,var(--studio-ink))}
+#agents .runStatus button {margin-left:auto;flex:none;font:inherit;color:var(--studio-textLink-foreground,#66afff);padding:1px 5px;border-radius:4px}
+#agents .runStatus button:hover {background:var(--studio-hover)}
+@media(prefers-reduced-motion:no-preference){
+ #agents .runStatus:not(.needsInput)::before {animation:agentWorking 2.4s ease-in-out infinite}
+ @keyframes agentWorking {50% {opacity:.45}}
+}
 #agents #queuedMessages {flex:none;max-height:min(24vh,158px);margin:3px 12px 0;overflow:auto;scrollbar-width:thin;border-radius:8px;border:1px solid var(--studio-line);background:var(--studio-surface);font-size:12px}
 #agents #queuedMessages[hidden],#agents #stopAgent[hidden] {display:none}
 #queuedMessages .queueHeading,#queuedMessages .queueRow {display:flex;gap:5px;align-items:center;padding:3px 7px;min-width:0}

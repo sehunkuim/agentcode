@@ -1962,6 +1962,78 @@ function showRecovery(session){
 	agentRecovery.hidden=!session?.recovering;
 	if(!agentRecovery.hidden)agentRecovery.textContent=session.host+' · 에이전트 재연결 중';
 }
+// This row is outside the transcript. A clock tick must not rebuild markdown,
+// move the reader's scroll position or send a keepalive to the provider.
+const runStatus=el('div','',$('agents'));
+runStatus.className='runStatus working';
+runStatus.hidden=true;
+$('queuedMessages').before(runStatus);
+const runLabel=el('span','',runStatus);
+runLabel.setAttribute('role','status');
+const runClock=el('time','',runStatus);
+runClock.title='이번 요청의 전체 경과 시간';
+const runQuiet=el('small','',runStatus);
+runQuiet.title='CLI에서 새 활동이 도착하지 않은 시간입니다. 명령은 계속 실행 중일 수 있습니다.';
+const runInspect=button(runStatus,'상세 보기',()=>{
+	const current=$('turn-'+runTurn);
+	if(!current)return;
+	const matches=[...current.querySelectorAll('details[data-action]')].filter(n=>n.dataset.action===runAction||n.dataset.action.startsWith(runAction+':'));
+	const row=matches.at(-1);
+	if(!row)return;
+	follow(false);
+	for(let n=row;n&&n!==current;n=n.parentElement)if(n.tagName==='DETAILS')n.open=true;
+	row.querySelector('details.originalCommand')?.setAttribute('open','');
+	row.scrollIntoView({block:'center',behavior:'instant'});
+},'실행 중인 명령과 출력 보기');
+let runTimer,runTurn,runAction,runStart,lastProgress,runSignal,runSession;
+function tickRunStatus(){
+	if(runStatus.hidden||document.hidden||$('agents').hidden||!foreground())return;
+	const now=Date.now(),seconds=Math.max(0,Math.floor((now-runStart)/1000));
+	const mmss=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
+	const elapsed=mmss(seconds);
+	if(runClock.textContent!==elapsed)runClock.textContent=elapsed;
+	const idle=Math.max(0,Math.floor((now-lastProgress)/1000));
+	const hint=idle>=30&&!runStatus.classList.contains('needsInput')?'새 활동 없음 '+mmss(idle):'';
+	if(runQuiet.textContent!==hint)runQuiet.textContent=hint;
+}
+function syncRunStatus(){
+	const t=conversation.at(-1);
+	if(!busy||!t||t.login||loadingChat||t.finishedAt){
+		clearInterval(runTimer);
+		runTimer=runSession=runTurn=runSignal=undefined;
+		runStatus.hidden=true;
+		return;
+	}
+	const rows=Object.values(t.activities||{});
+	const live=rows.findLast(a=>['started','inProgress','in_progress','running','pending'].includes(a.status)&&a.type!=='subagent');
+	const command=live?.command||'';
+	const now=Date.now(),tail=rows.at(-1);
+	// Older chat services lack progressAt. Ignore duplicate snapshots on reconnect.
+	const signal=t.progressAt||[t.answer?.length,t.partial?.length,rows.length,tail?.id,tail?.status,live?.output?.length,t.phase].join('/');
+	if(runSession!==selected||runTurn!==t.id){
+		runSession=selected;runTurn=t.id;
+		runStart=Math.min(now,t.time||now);
+		lastProgress=t.progressAt||runStart;
+	}else if(signal!==runSignal)lastProgress=t.progressAt||now;
+	runSignal=signal;
+	const approval=Object.keys(t.approvals||{}).length>0;
+	const recovering=!connected||!agentRecovery.hidden;
+	const sleep=command.length<256&&command.trim().match(/^(?:(?:\S*\/)?(?:bash|sh|zsh|dash)\s+-[a-z]*c\s+['"])?(?:\/(?:usr\/)?bin\/)?sleep\s+(\d+(?:\.\d+)?[smhd]?)(?:['"])?\s*$/i);
+	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
+	const label=recovering?'재연결 중':approval?'승인 대기 중':t.phase==='thinking'?'생각 중':
+		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
+		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
+		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
+		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'응답 대기 중';
+	if(runLabel.textContent!==label)runLabel.textContent=label;
+	runAction=live&&String(live.id);
+	const hideDetails=!live||recovering||approval;
+	if(runInspect.hidden!==hideDetails)runInspect.hidden=hideDetails;
+	runStatus.classList.toggle('needsInput',!!(approval||recovering));
+	if(runStatus.hidden)runStatus.hidden=false;
+	tickRunStatus();
+	runTimer??=setInterval(tickRunStatus,1000);
+}
 const quota=el('div','',$('preferences'));
 $('meter').before(quota);
 quota.id='quota';quota.hidden=true;
@@ -2531,6 +2603,7 @@ function receiveQueue(msg){
 }
 
 function updateControls() {
+	syncRunStatus();
 	pool.agentActivity?.(slot,paneKey,connected&&busy?selected:null,agents[agent.value]);
 	syncComposer?.();
 	drawQuota();
@@ -3608,7 +3681,7 @@ function renderTurn(t, working, target=stream) {
 		},'명령 재시도 없이 답변을 요청하는 문구를 입력창에 넣습니다.');
 	}else if(message||t.warning&&t.warning!==comparisonWarning)el('div',message||t.warning,wrap).className='warning';
 	if(!working&&t===conversation.at(-1))showComparisonLimit(t.warning===comparisonWarning);
-	if (working&&!wrap.querySelector('.events,.workerList')&&![...wrap.childNodes].some(n=>n.retained?.querySelector('.events,.workerList'))) el('div', '작업 중…', wrap).className = 'working';
+	if(working&&t.login)el('div','로그인 대기 중…',wrap).className='working';
 	const fallback=previews(t,active.root);
 	const reviewKey=JSON.stringify([t.changes,...fallback]);
 	if(old&&old.reviewKey===reviewKey){
@@ -5475,6 +5548,7 @@ function connect() {
 			if(foregroundSession)foregroundSession.titleRef=msg.session.ref;
 			watchFirstTitle(msg.session,!busy);
 		}
+		if(!first&&wasBusy&&busy)syncRunStatus();
 		if(first||!busy||wasBusy!==busy)updateControls();
 		else if(quotaChanged){drawQuota();updateMeter();}
 		else if(t.usage?.last?.totalTokens!==prev?.usage?.last?.totalTokens)updateMeter();

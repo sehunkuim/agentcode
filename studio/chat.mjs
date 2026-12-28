@@ -500,7 +500,22 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
   try{
    const event=JSON.parse(line);
    if(event.steered)return steerResult(s,t,event.steered);
-   if(event.data)consume(s,t,event.data);
+   const data=event.data;
+   if(data)consume(s,t,data);
+   // Transport heartbeats, quota refreshes and workspace scans are not agent progress.
+   const live=event.commandOutput;
+   if(live){
+    const row=t.activities?.[live.id];
+    if(row?.type!=='commandExecution'||!['started','inProgress','running'].includes(row.status)||typeof live.tail!=='string')return;
+    row.output=live.tail.slice(-1600);
+   }
+   const writing=event.delta||data?.event?.delta?.type==='text_delta'||data?.step_update?.text_delta;
+   const working=event.activity||event.message||live||data?.type==='assistant'||event.plan;
+   if(event.phase==='thinking'||event.phase==='waiting'||event.phase==='terminalWait')t.phase=event.phase;
+   else if(writing)t.phase='answering';
+   else if(working)t.phase='working';
+   if(event.phase||writing||working||event.approval||event.clear!==undefined||data?.type==='tool_progress')
+    t.progressAt=Date.now();
    if(typeof event.nativeTitle==='string'&&!s.bot)s.nativeTitle=event.nativeTitle.slice(0,120);
    if(event.delta)t.partial=(t.partial||'')+event.delta;
    if(event.message){t.answer+=(t.answer?'\n\n':'')+event.message;t.partial=''}

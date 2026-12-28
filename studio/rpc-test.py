@@ -12,6 +12,26 @@ def send(**msg):
 def receive():
     return json.loads(input())
 
+def phase_test(root):
+    # A burst of private thought chunks becomes a single lifecycle notification.
+    for agent,chunk in (
+        ('agy',dict(step_update=dict(step_type='agent_thought',text_delta='private fixture'))),
+        ('claude',dict(type='stream_event',event=dict(delta=dict(type='thinking_delta',thinking='private fixture')))),
+    ):
+        stream=[chunk]*10
+        if agent=='claude':
+            stream.append(dict(type='assistant',message=dict(content=[
+                dict(type='thinking',thinking='private fixture'),dict(type='text',text='visible fixture')])))
+        cmd=[sys.executable,'-c','print('+repr('\n'.join(map(json.dumps,stream)))+')']
+        request=dict(root=root,cmd=cmd,input='{}',query='fixture',agent=agent)
+        with subprocess.Popen([sys.executable,'-I','-u','turn.py'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child:
+            print(json.dumps(request),file=child.stdin,flush=True)
+            events=[json.loads(line) for line in child.stdout]
+            assert child.wait(timeout=5)==0
+        assert [e['phase'] for e in events if 'phase' in e]==['thinking']
+        assert 'private fixture' not in str(events)
+        if agent=='claude':assert 'visible fixture' in str(events)
+
 def fixture():
     assert sys.argv[-3:]==['-c','thread_unload_delay_secs=0','app-server']
     assert receive()['method']=='initialize'
@@ -26,15 +46,26 @@ def fixture():
     assert turn['params']['model']=='mock-model'
     assert turn['params']['effort']=='high'
     assert turn['params']['input'][1]['type']=='localImage'
-    send(id=7,result={})
+    send(id=7,result={'turn':{'id':'turn1'}})
     send(id=81,method='item/commandExecution/requestApproval',params={'command':'test fixture'})
     assert receive()=={'id':81,'result':{'decision':'accept'}}
     pathlib.Path('sample.py').write_text('a = 3\n')
     cmd=dict(type='commandExecution',id='foo',command='cat sample.py')
+    for event in ['item/started','item/completed']:
+        send(method=event,params={'item':dict(type='reasoning',id='private',text='sensitive test content')})
     send(method='item/started',params={'item':cmd})
+    def output(delta, **meta):
+        send(method='item/commandExecution/outputDelta',params=dict(itemId='foo',delta=delta,**meta))
+    output('child',threadId='child')
+    output('previous',turnId='old')
+    for value in ['sensitive test content','']:
+        send(method='item/commandExecution/terminalInteraction',params=dict(itemId='foo',turnId='turn1',processId='pid',stdin=value))
+    output('a'*4000)
+    output('tail')
     send(method='item/agentMessage/delta',params={'delta':'File '})
     send(method='item/completed',params={'item':{'type':'agentMessage','text':'File updated'}})
     send(method='item/completed',params={'item':cmd})
+    output('late')
     send(method='item/completed',params={'item':{'type':'imageGeneration','id':'image1','status':'completed',
          'savedPath':'C:/project/a b.png'}})
     send(method='turn/completed',params={'turn':{'status':'completed'}})
@@ -47,6 +78,7 @@ if __name__=='__main__':
         fixture()
     else:
         with tempfile.TemporaryDirectory() as root:
+            phase_test(root)
             pathlib.Path(root,'sample.py').write_text('a = 2\n')
             child=subprocess.Popen([sys.executable,'-I','-u','turn.py'],stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE,text=True)
@@ -65,6 +97,10 @@ if __name__=='__main__':
             assert {'message':'File updated'} in events
             assert {'message':'![Generated image](C:/project/a%20b.png)'} in events
             assert [e['activity']['textOffset'] for e in events if 'activity' in e]==[0,0,12]
+            assert [e['phase'] for e in events if 'phase' in e]==['thinking','waiting','terminalWait']
+            assert 'sensitive test content' not in str(events)
+            assert [e['commandOutput'] for e in events if 'commandOutput' in e]==[dict(id='foo',tail='a'*1600)]
+            assert next(e['activity']['output'] for e in events if e.get('activity',{}).get('status')=='completed' and e['activity']['id']=='foo')=='a'*3196+'tail'
             assert {'delta':'File '} in events
             assert {'clear':81} in events
             assert any(c['file']=='sample.py' and '+a = 3' in c['patch'] for e in events for c in e.get('changes',[]))

@@ -434,7 +434,7 @@ export function expandActions(actions,changes,root){
 				if(step.kind==='read'&&reported?.length===1&&!step.start)Object.assign(step,readRange(reported[0]));
 			}
 			if(!multi)readOutput(step,a);
-			const event=multi?{...a,id:a.id+':'+index,command:step.raw===a.command?undefined:step.raw,output:last?a.output:null,
+			const event=multi?{...a,id:a.id+':'+index,sourceId:a.id,command:step.raw===a.command?undefined:step.raw,output:last?a.output:null,
 				exit:last?a.exit:null,fullCommand:last?a.command:null}:a;
 			rows.push({event,step});
 		});
@@ -707,6 +707,7 @@ export function timeline(t,wrap,old,working,ui){
 	const live=a=>working&&!failed(a)&&!['completed','success','unknown'].includes(a.status);
 	const latestLive=events.findLastIndex(live);
 	const active=steps[latestLive];
+	if(active&&events.length===1&&!waiting)group.classList.add('singleLive');
 	const subject=active?.path?base(active.path):active?.target;
 	const title=waiting?'승인 대기 중':working?(active?labels[active.kind][1]+(subject?' '+shorten(subject):'…'):'Working…'):elapsed>0?'Worked for '+duration(elapsed):'Activity';
 	el('span',title,head).className='eventTime';
@@ -718,12 +719,15 @@ export function timeline(t,wrap,old,working,ui){
 	if(failures)el('span',failures+' failed',head).className='eventError';
 	else if(denied)el('span','권한 거부 '+denied+'건',head).className='eventDenied';
 	icon(head,'chevron');
-	const opened=new Set(Array.from(previous?.querySelectorAll('[data-action][open]')||[],node=>node.dataset.action));
+	const opened=new Map(Array.from(previous?.querySelectorAll('[data-action][open]')||[],node=>[node.dataset.action,node]));
 	events.forEach((a,i)=>{
 		const step=steps[i], [past,present,verb,symbol]=labels[step.kind];
 		const running=live(a);
 		const row=el('details','',nested);
-		row.dataset.action=a.id;row.open=opened.has(String(a.id));
+		// When a finished shell pipeline expands into steps, keep its combined
+		// output open if the reader was watching the single live command.
+		const watching=!!a.fullCommand&&opened.has(String(a.sourceId));
+		row.dataset.action=a.id;row.open=watching||opened.has(String(a.id));
 		const summary=el('summary','',row);
 		if(deniedAction(a))el('span','실행 안 함',summary).className='eventDenied';
 		else if(failed(a))el('span','Failed · '+verb,summary).className='eventError';
@@ -807,6 +811,7 @@ export function timeline(t,wrap,old,working,ui){
 		if(a.command&&step.cwd)el('small',step.cwd,row).className='activityDirectory';
 		if(a.fullCommand){
 			const original=el('details','',row);original.className='originalCommand';
+			original.open=watching||!!opened.get(String(a.id))?.querySelector('.originalCommand[open]');
 			el('summary','전체 명령 및 통합 출력',original);
 			el('pre',a.fullCommand,original);
 			if(a.output)el('pre',a.output,original).className='eventOutput';

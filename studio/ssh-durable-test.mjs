@@ -10,13 +10,17 @@ import {setTimeout as delay} from 'node:timers/promises';
 import WS from 'ws';
 const host=process.argv[2];
 assert(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(host||''));
+const silent=process.argv.includes('--silent');
 if(process.argv[3]==='worker'){
  const adapter=`# ${randomBytes(65536).toString('hex')}
-import sys,os,json,time
+import sys,os,json,time,select
 req=json.loads(sys.stdin.readline())
 print(json.dumps(dict(message='PID '+str(os.getpid()))),flush=True)
-import select
-if select.select([sys.stdin],[],[],9)[0] and sys.stdin.readline().strip()=='stop': sys.exit(0)
+${silent?`job=dict(id='silent',type='commandExecution',command='sleep 35')
+print(json.dumps(dict(activity=dict(**job,status='inProgress'))),flush=True)
+print(json.dumps(dict(commandOutput=dict(id='silent',tail='starting'))),flush=True)
+time.sleep(35)
+print(json.dumps(dict(activity=dict(**job,status='completed',exit=0))),flush=True)`:`if select.select([sys.stdin],[],[],9)[0] and sys.stdin.readline().strip()=='stop': sys.exit(0)`}
 print(json.dumps(dict(message='finished offline')),flush=True)`;
  const source=fs.readFileSync(new URL('./chat.mjs',import.meta.url),'utf8')
  .replace("from 'ws'", "from '"+import.meta.resolve('ws')+"'")
@@ -37,7 +41,7 @@ print(json.dumps(dict(message='finished offline')),flush=True)`;
  let job,ws,events;
  const start=async()=>{
   events=[];
-  job=spawn(process.execPath,[import.meta.filename,host,'worker'],{stdio:['ignore','ignore','inherit','ipc'],windowsHide:true,env:{...process.env,LOCALAPPDATA:data,AGENTCODE_AGY_UPGRADE_PID:'',STUDIO_RESTORE:''}});
+  job=spawn(process.execPath,[import.meta.filename,host,'worker',...(silent?['--silent']:[])],{stdio:['ignore','ignore','inherit','ipc'],windowsHide:true,env:{...process.env,LOCALAPPDATA:data,AGENTCODE_AGY_UPGRADE_PID:'',STUDIO_RESTORE:''}});
   const [port]=await Promise.race([once(job,'message'),once(job,'exit').then(()=>{throw Error('worker exited')})]);
   ws=new WS('ws://127.0.0.1:'+port,{origin:'http://127.0.0.1:4173'});
   ws.on('message',m=>events.push(JSON.parse(m)));
@@ -46,7 +50,7 @@ print(json.dumps(dict(message='finished offline')),flush=True)`;
  const stop=async()=>{ws?.terminate();if(job&&job.exitCode===null&&!job.killed){const done=once(job,'exit');job.kill();await done}};
  const send=msg=>ws.send(JSON.stringify({host,root:'/tmp',agent:'claude',...msg}));
  async function read(fn){
-  for(let i=0;i<300;i++){
+  for(let i=0;i<(silent?1050:300);i++){
    const value=events.find(fn);
    if(value)return value;
    if(events.some(e=>e.error||e.turn?.error))throw Error(JSON.stringify(events.map(e=>e.error||e.turn?.error)));
@@ -59,24 +63,37 @@ print(json.dumps(dict(message='finished offline')),flush=True)`;
   const {selected:id}=await read(e=>e.selected);
   send({op:'get',id});
   const pid=(await read(e=>e.turn?.answer.startsWith('PID'))).turn.answer;
-  await stop();await start();send({op:'get',id});
-  assert.equal((await read(e=>e.turn?.answer.startsWith('PID'))).turn.answer,pid);
-  console.log('PASS active reattach after killing the PC service');
-  await stop();await delay(10000);
-  await start();send({op:'get',id});
-  const done=await read(e=>e.session&&!e.session.running);
-  assert.equal(done.turn.answer,pid+'\n\nfinished offline');
-  assert(!done.turn.error);
-  console.log('PASS same PID, offline completion, cold replay, no duplicate prompt');
-  events=[];send({op:'send',mode:'read',text:'stop fixture'});
-  const next=(await read(e=>e.selected)).selected;
-  send({op:'get',id:next});
-  await read(e=>e.turn?.answer.startsWith('PID'));
-  await stop();await start();send({op:'get',id:next});
-  send({op:'stop',id:next});
-  const stopped=await read(e=>e.session&&!e.session.running);
-  assert.equal(stopped.turn.error,'Stopped');
-  assert(!stopped.turn.answer.includes('finished offline'));
-  console.log('PASS stop after cold reattach');
+  if(silent){
+   const first=await read(e=>e.turn?.activities?.silent?.output==='starting');
+   assert.equal(first.turn.activities.silent.status,'inProgress');
+   assert(first.turn.progressAt>=first.turn.time);
+   const started=Date.now();
+   const done=await read(e=>e.session&&!e.session.running);
+   assert.equal(done.turn.answer,pid+'\n\nfinished offline');
+   assert.equal(done.turn.activities.silent.status,'completed');
+   assert(done.turn.progressAt-first.turn.progressAt>=30000);
+   assert(!done.turn.error&&!events.some(e=>e.session?.recovering));
+   console.log('PASS no-output SSH command, no reconnect or timeout in',Date.now()-started,'ms');
+  }else{
+   await stop();await start();send({op:'get',id});
+   assert.equal((await read(e=>e.turn?.answer.startsWith('PID'))).turn.answer,pid);
+   console.log('PASS active reattach after killing the PC service');
+   await stop();await delay(10000);
+   await start();send({op:'get',id});
+   const done=await read(e=>e.session&&!e.session.running);
+   assert.equal(done.turn.answer,pid+'\n\nfinished offline');
+   assert(!done.turn.error);
+   console.log('PASS same PID, offline completion, cold replay, no duplicate prompt');
+   events=[];send({op:'send',mode:'read',text:'stop fixture'});
+   const next=(await read(e=>e.selected)).selected;
+   send({op:'get',id:next});
+   await read(e=>e.turn?.answer.startsWith('PID'));
+   await stop();await start();send({op:'get',id:next});
+   send({op:'stop',id:next});
+   const stopped=await read(e=>e.session&&!e.session.running);
+   assert.equal(stopped.turn.error,'Stopped');
+   assert(!stopped.turn.answer.includes('finished offline'));
+   console.log('PASS stop after cold reattach');
+  }
  }finally{await stop();fs.rmSync(data,{recursive:true,force:true})}
 }

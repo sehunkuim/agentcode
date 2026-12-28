@@ -1083,6 +1083,8 @@ def agy_acp(child, req, emit, cancel):
 		kind=u.get('sessionUpdate')
 		if kind=='session_info_update' and not replay and claude_title(u.get('title')):
 			emit(nativeTitle=claude_title(u['title']))
+		elif kind=='agent_thought_chunk' and not replay:
+			emit(phase='thinking')
 		elif kind in ('agent_message_chunk','user_message_chunk'):
 			text=(u.get('content') or {}).get('text') or ''
 			if replay:
@@ -1288,8 +1290,15 @@ def main():
 				and '--resume' not in args and '--conversation' not in args):
 			name=first_session_title(request,native_id)
 			if name:emit(nativeTitle=name)
+	last_thought=0
 	def report_activity(activity=None, **event):
-		nonlocal size,native_id,native_title
+		nonlocal size,native_id,native_title,last_thought
+		if event.get('phase')=='thinking':
+			now=time.monotonic()
+			if last_thought and now-last_thought<5:return
+			last_thought=now
+		elif activity or event.get('phase') or event.get('message') or event.get('delta'):
+			last_thought=0
 		if event.get('nativeTitle'):native_title=event['nativeTitle']
 		if event.get('data',{}).get('conversation_id'):native_id=event['data']['conversation_id']
 		if event.get('message'):
@@ -1368,7 +1377,11 @@ def main():
 			data=json.loads(line)
 			if isinstance(data, dict):
 				if request.get('agent')=='agy':
-					event=agy_action(data.get('step_update'),actions)
+					step=data.get('step_update')
+					if isinstance(step,dict) and step.get('step_type') in ('thought','thinking','agent_thought'):
+						report_activity(phase='thinking')
+						continue
+					event=agy_action(step,actions)
 					if event:
 						report_activity(activity=event)
 						continue
@@ -1382,6 +1395,17 @@ def main():
 							if text:
 								emit(activity=claude_agent_update(event,None,text))
 						continue
+					if data.get('type')=='assistant':
+						message=data.get('message') or {}
+						blocks=message.get('content')
+						if isinstance(blocks,list):
+							message['content']=[b for b in blocks if not isinstance(b,dict) or b.get('type') not in ('thinking','redacted_thinking')]
+					if data.get('type')=='stream_event':
+						stream=data.get('event') or {}
+						block=stream.get('content_block') or stream.get('delta') or {}
+						if block.get('type') in ('thinking','thinking_delta','redacted_thinking','signature_delta'):
+							report_activity(phase='thinking')
+							continue
 					subtype=data.get('subtype')
 					if data.get('type')=='system' and subtype in ('task_started','task_updated','task_notification'):
 						tid=data.get('task_id')
