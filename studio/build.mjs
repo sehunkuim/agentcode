@@ -65,6 +65,19 @@ await build({
    const wake="if ((globalThis as any).agentcodeSshConnectionState) { const wake=()=>sleepPromise.cancel(); globalThis.addEventListener('agentcodeTunnelReady',wake); try { await sleepPromise; } finally { globalThis.removeEventListener('agentcodeTunnelReady',wake); } } else await sleepPromise;";
    return {loader:'ts',resolveDir:path.dirname(file),contents:source.replace(marker,wake)};
   });
+  // In virtual SSH, the remote authority belongs to the desktop extension
+  // host. The SSH profile owns startup and panel visibility (bindStudioChat).
+  // A restored panel can otherwise launch a second, process-backed terminal
+  // before the extension has registered its profile.
+  b.onLoad({filter:/terminal[\\/]browser[\\/]terminalView\.ts$/},({path:file})=>{
+   let source=fs.readFileSync(file,'utf8');
+   const init='private _initializeTerminal(checkRestoredTerminals: boolean) {';
+   const focus='if (this._terminalGroupService.instances.length === 0 && !this._isTerminalBeingCreated) {';
+   if(source.split(init).length!==2||source.split(focus).length!==2)throw Error('Review SSH terminal view lifecycle');
+   source=source.replace(init,init+'\n\t\tif ((globalThis as any).agentcodeVirtualSsh) return;')
+    .replace(focus,focus.replace('if (','if (!(globalThis as any).agentcodeVirtualSsh && '));
+   return {loader:'ts',resolveDir:path.dirname(file),contents:source};
+  });
   // A studio: SSH workspace uses the local Node host for extension management
   // only. Never register that host as a shell or wait for its PTY backend.
   b.onLoad({filter:/terminal[\\/]browser[\\/](remoteTerminalBackend|terminalInstanceService)\.ts$/},({path:file})=>{
