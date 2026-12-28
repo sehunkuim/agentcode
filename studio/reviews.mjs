@@ -33,11 +33,31 @@ function compare(file, pair) {
 export class ReviewQueue {
 	entries = new Map();
 	automatic = 0;
+	revision = 0;
+	subscribers = new Set();
+
+	// Attached snapshots already live in the turn. Store references only once.
+	pack() {
+		return { automatic: this.automatic, rows: [...this.entries.values()].map(({ source, turn, change }) =>
+			turn ? [source, turn.id, change.reviewId] : [source, null, change]) };
+	}
+	static restore(s, turns, { automatic, rows }) {
+		const queue = new ReviewQueue();
+		queue.automatic = automatic;
+		const byId = new Map(turns.map(t => [t.id, t]));
+		for (const [source, id, value] of rows) {
+			const turn = byId.get(id);
+			const change = turn ? turn.changes.find(c => c.reviewId === value) : value;
+			if (change?.file) queue.entries.set(fileKey(s, change.file), { host:s.host, root:s.root, source, turn, change });
+		}
+		return queue;
+	}
 
 	discard(key, auto = false) {
 		const entry = this.entries.get(key);
 		if (!entry) return;
 		this.entries.delete(key);
+		this.revision++;
 		if (auto) this.automatic++;
 		if (entry.turn) {
 			entry.turn.changes = entry.turn.changes.filter((c) => c.reviewId !== entry.change.reviewId);
@@ -60,6 +80,7 @@ export class ReviewQueue {
 			if (versions.get(file) === 'overflow') continue;
 			this.discard(fileKey(s, file));
 			this.automatic++;
+			this.revision++;
 			versions.set(file, 'overflow');
 		}
 		for (const incoming of changes) {
@@ -86,6 +107,7 @@ export class ReviewQueue {
 			change.reviewId = randomUUID();
 			change.canCompare = !!change.snapshot;
 			if (t) t.changes.push(change);
+			this.revision++;
 			this.entries.set(key, { host: s.host, root: s.root, source: s.agent, turn: t, change });
 			if (this.entries.size > LIMIT) this.discard(this.entries.keys().next().value, true);
 		}

@@ -334,11 +334,11 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 		}
 		function allowAccountChange(){
 			if(!accountBusy()&&canSwitch('account'))return true;
-			feedback('진행 중인 요청이 끝나면 계정을 전환하거나 현재 계정에 다시 로그인할 수 있습니다.');
+			feedback('실행 중인 대화의 계정 전환은 요청이 끝나면 가능합니다. 로그인은 지금 할 수 있습니다.');
 			return false;
 		}
 		function signInProfile(id){
-			const account=profiles(active.host,provider).find(a=>a.id===id);
+			const account=all.find(a=>a.id===id)||profiles(active.host,provider).find(a=>a.id===id);
 			if(!account)return;
 			$('popup').close();
 			login({provider,account:id,name:account.name,onSuccess:()=>inspect(provider,id,true)});
@@ -372,11 +372,7 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 			};
 			b.disabled=!!current&&(provider!==agent.value||!chosen);
 			row.classList.toggle('switchable',!b.disabled);
-			if(!current||!b.disabled)button(top,'Sign in',()=>{
-				if(provider==='agy'&&a.id&&!activeHere)return signInProfile(a.id);
-				if(!allowAccountChange())return;
-				if(pick(a.id))login();
-			});
+			button(top,'Sign in',()=>signInProfile(a.id));
 			if(a.id&&!current){
 				button(top,'이름 변경',async()=>{
 					const name=await ask('계정 이름 변경','표시할 이름을 입력하세요.','저장',{input:a.name,limit:32});
@@ -400,15 +396,14 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 			inspect(provider,a.id);
 		}
 		if(current)button(group,'Exit bot',()=>{$('popup').close();activate(null)});
-		else if(supports(provider))button(group,'+ Add account',async()=>{
+		if(supports(provider))button(group,'+ Add account',async()=>{
 			const id=await addAccount(active.host,provider,feedback);
 			if(!id||!group.isConnected)return;
-			if(provider==='agy')return signInProfile(id);
-			if(accountBusy())return manage(provider,'계정을 추가했습니다. 현재 작업이 끝나면 새 계정에서 Sign in을 눌러 주세요.');
-			if(pick(id))manage(provider);
+			if(provider!=='agy'&&!current&&!accountBusy()&&pick(id))return manage(provider);
+			signInProfile(id);
 		}).id='addAccount';
 		if(provider==='agy')el('small','Antigravity CLI는 서버 기본 계정입니다. 계정을 추가해도 현재 대화의 계정은 유지됩니다. 인증 정보는 서버의 계정별 폴더에 파일로 저장됩니다.',group);
-		else el('small','잔여 한도와 갱신 시각입니다. 새 계정은 Sign in으로 로그인하세요. 인증 정보는 해당 서버의 CLI에 저장됩니다.',group);
+		else el('small','작업 중에도 다른 계정으로 로그인할 수 있습니다. 인증 정보는 해당 서버의 CLI에 저장됩니다.',group);
 		paint();
 		if(message)feedback(message);
 	}

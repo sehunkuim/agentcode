@@ -160,6 +160,42 @@ try{
  assert.equal(jobs.length,total+1);
  console.log('PASS one writer per native thread, manual resume reuses session');
  console.log('PASS FIFO, duplicate, cross-socket, scope, images, edits, pause/resume, steer ack/reject/unknown, interrupt, 16-item limit');
+ const left=await client(),right=await client();
+ const openReview=async c=>{
+  c.send({op:'watchReviews',reviewSession:null});
+  await c.read(m=>m.reviewSession===null);
+  c.send({op:'send',text:'review',mode:'edit'});
+  const id=(await c.read(m=>m.selected)).selected;
+  c.send({op:'get',id});
+  assert.deepEqual((await c.read(m=>m.reviewSession===id)).reviews,[]);
+  return {id,job:current()};
+ };
+ const review_one=await openReview(left),review_two=await openReview(right);
+ for(const [s,value] of [[review_one,'A'],[review_two,'B']]){
+  s.job.output({changes:[{file:'main.py',attributed:true,patch:'+'+value,snapshot:['base',value]},
+   {file:'another.py',attributed:false,patch:'+foreign'}]});
+  s.job.output({message:'ok'});s.job.emit('close',0);
+ }
+ const firstReview=await left.read(m=>m.reviews?.length);
+ const secondReview=await right.read(m=>m.reviews?.length);
+ assert.equal(firstReview.reviews.length,1);assert.equal(secondReview.reviews.length,1);
+ assert.equal(firstReview.reviews[0].patch,'+A');
+ assert.equal(secondReview.reviews[0].patch,'+B');
+ const review_ids=[firstReview,secondReview].map(m=>m.reviews[0].reviewId);
+ left.send({op:'reviewPair',reviewId:review_ids[1],reviewSession:review_one.id});
+ assert.match((await left.read(m=>m.error)).error,/expired/);
+ left.send({op:'accept',reviewSession:review_one.id,ids:review_ids});
+ await left.read(m=>m.reviewSession===review_one.id&&!m.reviews.length);
+ right.send({op:'reviewPair',reviewId:review_ids[1],reviewSession:review_two.id});
+ assert.deepEqual((await right.read(m=>m.pair)).pair,['base','B']);
+ assert.equal(right.messages.filter(m=>m.reviews).length,0);
+ right.send({op:'watchReviews',reviewSession:null});
+ await right.read(m=>m.reviewSession===null);
+ left.send({op:'get',id:review_two.id});
+ assert.equal((await left.read(m=>m.reviewSession===review_two.id)).reviews[0].reviewId,review_ids[1]);
+ left.send({op:'watchReviews',reviewSession:null});
+ await left.read(m=>m.reviewSession===null);
+ console.log('PASS same path in two chats, foreign accept and pair blocked, no unrelated broadcasts');
  const first=[];
  const payload='테스트 abc '.repeat(2000);
  for(let i=0;i<60;i++){
@@ -183,6 +219,13 @@ try{
  const bytes=packed.reduce((n,s)=>n+cold.get(s).bytes.length,0);
  a.send({op:'list'});
  assert((await a.read(m=>m.list)).list.length>=61);
+ assert(cold.has(sessions.get(review_two.id)));
+ right.send({op:'get',id:review_two.id});
+ const restoredReview=await right.read(m=>m.reviewSession===review_two.id);
+ assert.equal(restoredReview.reviews[0].reviewId,review_ids[1]);
+ right.send({op:'reviewPair',reviewId:review_ids[1],reviewSession:review_two.id});
+ assert.deepEqual((await right.read(m=>m.pair)).pair,['base','B']);
+ console.log('PASS pending review snapshot survives session compression');
  const old=sessions.get(first[0]);
  assert(cold.has(old));
  a.send({op:'get',id:old.id,observeOnly:true});

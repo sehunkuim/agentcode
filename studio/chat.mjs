@@ -10,17 +10,30 @@ import { WebSocketServer } from 'ws';
 import { knownHost,find,files,spawnSsh } from './backend.mjs';
 import { deflateSync, deflate, inflateSync } from 'node:zlib';
 import { ReviewQueue, LIMIT } from './reviews.mjs';
-const reviews=new ReviewQueue();
-function reviewState(ws){
- if(!ws.scope||ws.readyState!==1)return;
- const list=reviews.list(ws.scope);
- const current=list.map(c=>c.reviewId).join(',');
- if(ws.reviewIds===current&&ws.auto===reviews.automatic)return;
- ws.reviewIds=current;ws.auto=reviews.automatic;
- ws.send(JSON.stringify({reviews:list,limit:LIMIT,automatic:reviews.automatic}));
+// A session owns its review limit, snapshots and subscribers. Drafts are socket-local.
+const queues=new WeakMap();
+function queueFor(s){
+ if(cold.has(s))void s.turns;
+ let queue=queues.get(s);
+ if(!queue)queues.set(s,queue=new ReviewQueue());
+ return queue;
 }
-function notifyReviews(){
- for(const ws of hub.clients)reviewState(ws);
+function reviewState(ws){
+ const q=ws.reviews;
+ if(!q||ws.readyState!==1||ws.reviewRevision===q.revision)return;
+ ws.reviewRevision=q.revision;
+ ws.send(JSON.stringify({reviewSession:ws.reviewSession,reviews:q.list(ws.scope),limit:LIMIT,automatic:q.automatic}));
+}
+function subscribeReviews(ws,s){
+ ws.reviews?.subscribers.delete(ws);
+ ws.reviewSession=s?.id??null;
+ ws.reviews=s?queueFor(s):new ReviewQueue();
+ ws.reviews.subscribers.add(ws);
+ ws.reviewRevision=-1;
+ reviewState(ws);
+}
+function notifyReviews(q){
+ for(const ws of q.subscribers)reviewState(ws);
 }
 
 const sessions = new Map();
@@ -457,13 +470,23 @@ function run(s,r){
   if(budget<0 && keepFrom<s.turns.length)break;
   keepFrom--;
  }
- for(const discarded of s.turns.splice(0,keepFrom))reviews.detach(discarded);
+ for(const discarded of s.turns.splice(0,keepFrom))queues.get(s)?.detach(discarded);
  const ticket=!login&&s.host!=='Local'?saveTicket(s):undefined;
  watchTurn(s,t,cfg,login,checkpoint,ticket);
 }
+// Two scanners in the same folder observe each other's writes. During
+// overlap, attribute only paths reported by this turn's tools.
+const scanning=new Map();
 function watchTurn(s,t,cfg,login,checkpoint,ticket){
  const versions=new Map();
  const proc=bridge(s.host);
+ const folder=JSON.stringify([s.host,s.host==='Local'?s.root.toLowerCase():s.root]);
+ const peers=scanning.get(folder)||new Set();
+ const scan={overlap:false};
+ if(!login){
+  for(const other of peers)other.overlap=scan.overlap=true;
+  peers.add(scan);scanning.set(folder,peers);
+ }
  if(ticket)proc.durable=ticket;
  s.proc=proc;s.running=true;broadcast(s);
  let timer,diagnostic='';
@@ -505,8 +528,10 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
     updateQuota(s,t.quota);
    }
    if(event.changes){
-    reviews.ingest(s,t,event.changes,versions,event.overflow);
-    notifyReviews();
+    const q=queueFor(s);
+    const changes=scan.overlap?event.changes.filter(c=>c.attributed!==false||versions.get(c.file)===(c.stamp??c.patch)):event.changes;
+    q.ingest(s,t,changes,versions,scan.overlap?event.ownedOverflow:event.overflow);
+    notifyReviews(q);
    }
    if(event.warning)t.warning=event.warning;
    if(event.diagnostic){
@@ -522,6 +547,7 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
   }catch{}
  });
  proc.on('close',code=>{
+  if(peers.delete(scan)&&!peers.size)scanning.delete(folder);
   if(ticket){
    if(code!==255||proc.missing)discardTicket(s.id);
    else t.warning='SSH 연결을 복구하지 못했습니다. 서비스 재시작 시 같은 작업을 조회합니다.';
@@ -560,7 +586,7 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
     finishQueue(s,t);
     return;
    }
-   for(const discarded of checkpoint.turns)reviews.detach(discarded);
+   for(const discarded of checkpoint.turns)queues.get(s)?.detach(discarded);
   }
   broadcast(s);
   finishQueue(s,t);
@@ -707,7 +733,8 @@ function replaceTurns(turns){
 }
 function restoreTurns(){
  const {bytes,sources}=cold.get(this);
- const turns=JSON.parse(inflateSync(bytes).toString());
+ const {turns,reviews}=JSON.parse(inflateSync(bytes).toString());
+ if(reviews)queues.set(this,ReviewQueue.restore(this,turns,reviews));
  for(const [i,value] of sources)Object.defineProperty(turns[i],'sources',{value});
  replaceTurns.call(this,turns);
  return turns;
@@ -718,18 +745,19 @@ function idleChat(s){
 }
 async function compactChats(){
  if(sessions.size<=warmCount)return;
- const activeReviews=new Set([...reviews.entries.values()].map(e=>e.turn));
  const candidates=[...sessions.values()].filter(idleChat)
   .sort((a,b)=>(b.lastViewed||b.time)-(a.lastViewed||a.time)).slice(warmCount);
  let count=0;
  for(const s of candidates){
   if(!idleChat(s)||sessions.get(s.id)!==s)continue;
   const turns=s.turns, last=turns.at(-1), viewed=s.lastViewed;
-  if(!last||turns.some(t=>activeReviews.has(t)))continue;
-  const raw=JSON.stringify(turns);
+  const q=queues.get(s),revision=q?.revision;
+  if(!last||q?.subscribers.size)continue;
+  const raw=JSON.stringify({turns,reviews:q?.pack()});
   const bytes=await new Promise(resolve=>deflate(raw,{level:1},(err,b)=>resolve(err?null:b)));
   if(!bytes||!idleChat(s)||sessions.get(s.id)!==s||turns!==s.turns||
-     last!==turns.at(-1)||viewed!==s.lastViewed)continue;
+     last!==turns.at(-1)||viewed!==s.lastViewed||q!==queues.get(s)||revision!==q?.revision||q?.subscribers.size)continue;
+  queues.delete(s);
   const sources=[];
   turns.forEach((t,i)=>{if(t.sources?.length)sources.push([i,t.sources])});
   cold.set(s,{bytes,sources,status:observation(s)});
@@ -755,6 +783,7 @@ if(legacyPid)setInterval(()=>{
  catch{if(!hub.clients.size&&![...sessions.values()].some(s=>s.running))hub.close();}
 },30000).unref();
 hub.on('connection',(ws,req)=>{
+ ws.once('close',()=>ws.reviews?.subscribers.delete(ws));
  ws.on('error',()=>ws.terminate());
  if(!addonsOnly&&req.url==='/auth')return interactiveLogin(ws);
  if(authOnly)return ws.close();
@@ -781,20 +810,25 @@ hub.on('connection',(ws,req)=>{
    }
    if(r.op==='watchReviews'){
     if(!knownHost(r.host)||typeof r.root!=='string')throw Error('Invalid workspace');
-    ws.scope={host:r.host,root:r.root};reviewState(ws);return;
+    ws.scope={host:r.host,root:r.root};
+    if(r.reviewSession===null)ws.selected=undefined;
+    subscribeReviews(ws,null);return;
    }
-   if(r.op==='accept'&&ws.scope){
-    const ids=reviews.list(ws.scope).map(e=>e.reviewId).filter(id=>r.ids.includes(id));
-    reviews.accept(ids);notifyReviews();return;
-   }
-   if(r.op==='saved'&&ws.scope){
-    reviews.save(ws.scope,r.file,r.pair);notifyReviews();return;
-   }
-   if(r.op==='reviewPair'&&ws.scope){
-    const item=reviews.list(ws.scope).find(e=>e.reviewId===r.reviewId);
-    const pair=item&&reviews.pair(r.reviewId);
+   if(['accept','saved','reviewPair'].includes(r.op)){
+    const q=ws.reviews;
+    if(!q||r.host!==ws.scope.host||r.root!==ws.scope.root||
+       (r.reviewSession!==undefined&&r.reviewSession!==ws.reviewSession))return;
+    if(r.op==='accept'){
+     if(Array.isArray(r.ids))q.accept(r.ids);
+     notifyReviews(q);return;
+    }
+    if(r.op==='saved'){
+     q.save(ws.scope,r.file,r.pair);notifyReviews(q);return;
+    }
+    const item=q.list(ws.scope).find(e=>e.reviewId===r.reviewId);
+    const pair=item&&q.pair(r.reviewId);
     if(!pair)throw Error('Comparison expired');
-    send({pair,file:item.file,turn:item.reviewId,reviewId:item.reviewId});return;
+    send({pair,file:item.file,turn:item.reviewId,reviewId:item.reviewId,reviewSession:ws.reviewSession});return;
    }
    if(['catalog','threads','read','files','addons'].includes(r.op)){
     if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string')throw Error('Invalid workspace');
@@ -846,6 +880,7 @@ hub.on('connection',(ws,req)=>{
    if(r.op==='get'){
     ws.selected=s?.id;ws.observeOnly=r.observeOnly===true;ws.lastStatus=undefined;
     if(ws.observeOnly&&s)return send(cold.get(s)?.status??observation(s));
+    if(!ws.observeOnly&&ws.scope)subscribeReviews(ws,s&&s.host===ws.scope.host&&s.root===ws.scope.root?s:null);
     return send({...queueState(s),requestedId:r.id,history:s?{...meta(s),turns:s.turns}:null});
    }
    if(r.op==='diff'){
@@ -860,7 +895,9 @@ hub.on('connection',(ws,req)=>{
     if(s.host!==r.host||s.root!==r.root||s.agent!==r.agent||r.ref&&s.ref!==r.ref)throw Error('Different workspace or provider');
     if(s.running||s.proc||s.queue?.length)throw Error('작업을 종료하고 대기열을 비운 뒤 삭제하세요.');
     if(tickets&&uuid.test(s.id)&&fs.existsSync(path.join(tickets,s.id+'.json')))throw Error('SSH 연결을 복구하고 작업 상태를 확인한 뒤 삭제하세요.');
-    if(!cold.has(s))for(const t of s.turns)reviews.detach(t);
+    const q=queues.get(s);
+    if(q)for(const client of [...q.subscribers]){client.selected=undefined;subscribeReviews(client,null);}
+    queues.delete(s);
     sessions.delete(s.id);
     return send({removed:s.id,ref:s.ref});
    }

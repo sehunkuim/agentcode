@@ -129,6 +129,7 @@ class Changes:
 		self.root=Path.cwd()
 		self.seen={}
 		self.explicit=set()
+		self.reported_explicit=0
 		self.reserve=2 * SOURCE_BYTES
 		self.order={}
 		self.previous={}
@@ -259,8 +260,9 @@ class Changes:
 			if (name not in self.explicit and old and b'"hostname"' in old and
 					b'"timestamp"' in old and telemetry_refresh(old,self.read(name))):
 				del changed[name]
-		if changed == self.previous:
+		if changed == self.previous and self.reported_explicit==len(self.explicit):
 			return
+		self.reported_explicit=len(self.explicit)
 		timestamp=time.time_ns()
 		self.order={n:(self.order[n] if n in self.previous and self.previous[n]==stamp
 						 else stamp[0] if stamp else timestamp) for n,stamp in changed.items()}
@@ -288,7 +290,7 @@ class Changes:
 				continue
 			if old == new and old is not None and (old or exists == (name in self.start)):
 				continue
-			change=dict(file=name, stamp=str(self.order[name]), deleted=not exists, patch='', added=0, removed=0)
+			change=dict(file=name, attributed=name in self.explicit, stamp=str(self.order[name]), deleted=not exists, patch='', added=0, removed=0)
 			if old is not None and new is not None and b'\0' not in old + new and budget > 0:
 				a, b=[v.decode(errors='replace').splitlines() for v in (old, new)]
 				rows=list(difflib.unified_diff(a, b, n=2, lineterm=''))[2:]
@@ -302,7 +304,7 @@ class Changes:
 					change['snapshot']=[v.decode(errors='replace') for v in (old, new)]
 					snapshot_budget -= len(old) + len(new)
 			changes.append(change)
-		emit(changes=changes[::-1],overflow=picked[:-50])
+		emit(changes=changes[::-1],overflow=picked[:-50],ownedOverflow=[n for n in picked[:-50] if n in self.explicit])
 
 
 def cli_args(exe,*args):

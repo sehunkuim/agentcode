@@ -47,7 +47,7 @@ try{
  const turn={...turns[19],id:'20',activities:{a:{id:'a',type:'fileChange',files:[file],status:'completed',textOffset:0}}};
  const reviews=(legacy=false)=>{
   const list=queue.list(scope);
-  broadcast({reviews:legacy?list.map(({turnId,...c})=>c):list,limit:LIMIT,automatic:queue.automatic});
+  broadcast({reviewSession:'benchmark',reviews:legacy?list.map(({turnId,...c})=>c):list,limit:LIMIT,automatic:queue.automatic});
  };
  const revise=i=>{
   const snapshot=['n = 0\n','n = '+i+'\n'];
@@ -118,20 +118,21 @@ try{
   revise(11);
   publish();
   await card.locator('.codeLine').first().waitFor();
-  queue.ingest(scope,{id:'other',changes:[]},[{file,patch:'-a\n+b',added:1,removed:1}]);
-  reviews();
-  await card.waitFor({state:'detached'});
+  broadcast({reviewSession:'other',reviews:[{file,reviewId:'foreign',patch:'-a\n+b'}],limit:50,automatic:0});
+  await p.waitForTimeout(100);
+  assert.match(await card.innerText(),/n = 11/);
+  assert.notEqual(await p.locator('#pendingFiles').first().evaluate(n=>n.firstElementChild.reviewId),'foreign');
   assert.equal(await p.locator('#pendingPanel').isVisible(),true);
   console.log('PASS same file from a different agent turn stays in its own review');
   const history=turns.map((t,i)=>({...t,changes:[0,7].includes(i)?[{file:'f'+i+'.py',reviewId:'r'+i,patch:'-x\n+y'}]:[]}));
-  broadcast({reviews:history.flatMap(t=>t.changes),limit:LIMIT,automatic:0});
+  broadcast({reviewSession:'benchmark',reviews:history.flatMap(t=>t.changes),limit:LIMIT,automatic:0});
   broadcast({history:{...scope,id:'benchmark',title:'History',turns:history,running:false}});
   await p.locator('#turn-7 .edits').waitFor({state:'attached'});
   await scroll.evaluate(n=>{n.scrollTop=document.getElementById('turn-13').offsetTop-30});
   await p.waitForSelector('#latest');
   const y=()=>p.locator('#turn-13').evaluate(n=>n.getBoundingClientRect().top);
   const before=await y();
-  broadcast({reviews:[],limit:LIMIT,automatic:0});
+  broadcast({reviewSession:'benchmark',reviews:[],limit:LIMIT,automatic:0});
   await p.locator('#turn-7 .edits').waitFor({state:'detached'});
   await p.waitForTimeout(150);
   assert.equal(await p.locator('#turn-0').count(),0);

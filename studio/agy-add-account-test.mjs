@@ -26,9 +26,11 @@ try {
   const req=JSON.parse(data),send=msg=>ws.send(JSON.stringify(msg));
   if(req.op==='login'){
    logins.push(req);
+   if(req.agent!=='agy'){send({status:'success'});return;}
    send({url:'https://accounts.google.com/fixture'});
   }
   if(req.op==='code')send({status:logins.length===1?'success':'grantRejected'});
+  if(req.op==='stop'||req.op==='send')errors.push(req.op);
   if(req.op==='list')send({profiles:true,list:[]});
   if(req.op==='get'){relay=send;send({history:{...fixture,turns:[turn]}});}
   if(req.op==='catalog')send({agent:req.agent,catalog:{models:[],identity:{signedIn:false}}});
@@ -83,6 +85,25 @@ try {
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage['agentcode.accounts']).length),2);
  await page.keyboard.press('Escape');
  await page.waitForSelector('#decision',{state:'detached'});
+ for(const provider of ['claude','codex']){
+  await page.click('#accountStrip [data-provider='+provider+']');
+  await add(provider);
+  await page.waitForSelector('#decision .loginStatus[data-state=ok]');
+  const login=logins.at(-1);
+  assert.equal(login.agent,provider);
+  assert(login.account&&login.host===host);
+  assert.equal(await page.inputValue('#agent'),agent);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#decision',{state:'detached'});
+  await page.click('#accountStrip [data-provider='+provider+']');
+  await page.locator('#accountPanel').getByText('Sign in',{exact:true}).first().click();
+  await page.waitForSelector('#decision .loginStatus[data-state=ok]');
+  assert.equal(logins.at(-1).agent,provider);
+  assert.equal(logins.at(-1).account,undefined);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#decision',{state:'detached'});
+ }
+ console.log('PASS add and sign in to Claude and Codex during active turn');
  relay({session:{...fixture,running:false},turn:{...turn,answer:'done'}});
  await page.waitForFunction(()=>document.querySelector('#turn-fixture')?.textContent.includes('done'));
  assert.equal(await page.inputValue('#agent'),agent);

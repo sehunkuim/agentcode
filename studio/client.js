@@ -1150,6 +1150,7 @@ function provider(base) {
 			if (base) throw Error('Read only');
 			// Long-lived SSH workers can still be running the previous file protocol.
 			let previous;
+			const saveOwner=reviewGeneration;
 			if (reviewReady && !reviewWrite && data.length <= 120000 && !data.includes(0)) {
 				const path = rel(u);
 				try {
@@ -1173,7 +1174,7 @@ function provider(base) {
 			fire(u);
 			scheduleReview();
 			if (result !== true) previous = result?.previous;
-			if (reviewReady && typeof previous === 'string') {
+			if (reviewReady && saveOwner===reviewGeneration && typeof previous === 'string') {
 				try {
 					const after = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 					const pair = [previous, after];
@@ -1262,7 +1263,7 @@ function sshConfigProvider() {
 	};
 }
 const snapshots = peer?.snapshots || new Map();
-let reviewReady = false,
+let reviewGeneration=0, legacyReviews, reviewReady = false,
 	pendingReviews = [],
 	autoCount;
 if (native) window.addEventListener('studioSaved', ({detail: {resource, pair}}) => {
@@ -1817,6 +1818,7 @@ let chat,
 	ref,
 	requestHistory = false;
 function send(o){
+	if(['accept','saved','reviewPair','watchReviews'].includes(o.op))o={...o,reviewSession:selected||null};
 	const payload=JSON.stringify({...active,agent:agent.value,...o,...shelf.scope()});
 	if(!o.historyRequest||!chat.url.endsWith(':4177/'))return chat.send(payload);
 	// Older live hosts do not echo request IDs. Isolate each history reply
@@ -2019,8 +2021,7 @@ function loadCatalog(reload = false, options) {
 		refreshAccount=false;
 		if(loginPending&&!loadingChat){
 			loginPending=false;
-			if(!busy)submit('login');
-			else notice('진행 중인 요청이 끝나면 다시 로그인하세요.');
+			submit('login');
 		}
 	}
 }
@@ -3747,6 +3748,8 @@ function reset() {
 	loadingChat=restoreJob=null;
 	restoreMode();
 	selected = null;
+	clearReviewScope();
+	if(connected)send({op:'watchReviews'});
 	ref = null;
 	conversation = [];
 	busy = false;
@@ -3871,6 +3874,7 @@ function select(id) {
 	}
 	backgroundRuns.get(id)?.();
 	restoreJob=null;
+	if(selected!==id)clearReviewScope();
 	selected = id;
 	resumeDraft(id);
 	draftProject='';
@@ -3965,7 +3969,27 @@ $('pendingToggle').onclick = () => {
 	togglePending(collapsed);
 	localStorage.pendingExpanded = String(!collapsed);
 };
-function updateReviews({ reviews, limit, automatic }) {
+function clearReviewScope(){
+	reviewGeneration++;
+	autoCount=undefined;
+	for(const done of restorePending.values())done(null);
+	if(pendingReviews.length)updateReviews({reviews:[],limit:50},true);
+	reviewReady=false;
+}
+// Old servers broadcast a workspace list. Match it only to snapshots in
+// this transcript, even when the server sent the list before the turn.
+function syncLegacyReviews(){
+	if(!legacyReviews||loadingChat)return;
+	const ids=new Set(),turns=new Set();
+	for(const t of conversation){
+		turns.add(t.id);
+		for(const c of t.changes||[])if(c.reviewId)ids.add(c.reviewId);
+	}
+	const reviews=legacyReviews.reviews.filter(c=>ids.has(c.reviewId)||(c.turnId&&turns.has(c.turnId)));
+	if(reviewReady&&reviews.length===pendingReviews.length&&reviews.every((c,i)=>c.reviewId===pendingReviews[i].reviewId))return;
+	updateReviews({reviews,limit:legacyReviews.limit,automatic:0});
+}
+function updateReviews({ reviews, limit, automatic },switching=false) {
 	reviewReady = true;
 	const ids = new Set(reviews.map((c) => c.reviewId));
 	const prev = new Set(pendingReviews.map((c) => c.reviewId));
@@ -3982,7 +4006,7 @@ function updateReviews({ reviews, limit, automatic }) {
 		const running=busy?conversation.at(-1):null;
 		// Older chat services send the provider but not the owning turn.
 		const replacements=new Set(reviews.filter(c=>c.turnId?c.turnId===running?.id:!c.source||c.source===agent.value).map(c=>c.file));
-		for (const t of conversation) {
+		if(!switching)for (const t of conversation) {
 			const live=t===running;
 			const kept=t.changes.filter(c=>!c.reviewId||ids.has(c.reviewId)||(live&&replacements.has(c.file)));
 			if(kept.length===t.changes.length)continue;
@@ -3993,8 +4017,7 @@ function updateReviews({ reviews, limit, automatic }) {
 			restore?.();
 		}
 	}
-	// Both panes receive the same workspace-wide review counter.
-	if (!peer && automatic > autoCount)
+	if (automatic > autoCount)
 		notice('이전 ' + (automatic - autoCount) + '개 자동 승인 · 최근 ' + limit + '개 유지');
 	autoCount = automatic;
 	if (reviews.length && !pendingReviews.length) {
@@ -5029,6 +5052,7 @@ $('more').onclick = () => {
 	});
 };
 function changeIdentity(restore=true,accountSwitch=false){
+	legacyReviews=null;clearReviewScope();
 	leaveSession();
 	rememberProvider();
 	loadingChat=restoreJob=null;
@@ -5104,6 +5128,7 @@ function connect() {
 				if(id!==selected)return;
 				if(msg.selected)return select(msg.selected);
 				loadingChat=selected=null;
+				clearReviewScope();send({op:'watchReviews'});
 				if(foreground())delete chatSession.chatId;
 				localStorage.removeItem(chatKey());
 				conversation=[];busy=false;
@@ -5127,7 +5152,12 @@ function connect() {
 			else historyDraw?.();
 		}
 		if (msg.requestId) return previewRequests.get(msg.requestId)?.(msg);
-		if (msg.reviews) return updateReviews(msg);
+		if('reviewSession' in msg&&msg.reviewSession!==(selected||null))return;
+		if(msg.reviews){
+			if(!('reviewSession' in msg)){legacyReviews=msg;return syncLegacyReviews();}
+			legacyReviews=null;return updateReviews(msg);
+		}
+		if(msg.reviewId&&msg.pair&&!pendingReviews.some(c=>c.reviewId===msg.reviewId))return;
 		if (msg.catalog) {
 			if (msg.agent === agent.value) renderCatalog(msg.catalog);
 			return;
@@ -5235,6 +5265,7 @@ function connect() {
 			if (!s || key(s) !== key(active)) {
 				if(!s&&restoreNative())return;
 				selected=null;
+				clearReviewScope();send({op:'watchReviews'});
 				localStorage.removeItem(chatKey());
 				if(foreground())delete chatSession.chatId;
 				conversation=[]; busy=false;
@@ -5260,6 +5291,7 @@ function connect() {
 			busy = s.running;
 			showRecovery(s);
 			conversation = s.turns;
+			syncLegacyReviews();
 			if(conversation.length===1&&!conversation[0].login&&(busy||Date.now()-s.time<60000))
 				watchFirstTitle(s,!busy);
 			if(msg.queue)drawQueue(msg.queue,msg.queuePaused);
@@ -5297,6 +5329,7 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
+		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
 		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {
 			if(changed&&t.changes.length)files=null;
@@ -5472,7 +5505,7 @@ const shortcuts = {
 	'/changes': review,
 	'/history': historyPanel,
 	'/resume': requestThreads,
-	'/login': () => busy?notice('응답이 끝난 뒤 로그인하세요.'):submit('login'),
+	'/login': () => signIn(),
 	'/model': () => openComposerMenu('model'),
 	'/effort': () => openComposerMenu('effort'),
 	'/permissions': () => openComposerMenu('mode'),
@@ -5669,6 +5702,7 @@ function signIn(device=false,target){
 	const accept=button(actions,'인증 코드 제출',submitCode);
 	accept.id='decisionAccept';accept.disabled=true;accept.hidden=!paste;
 	const endpoint=new URL('/auth',chat.url);
+	if(!agy&&endpoint.port==='4180')endpoint.port='4177';
 	if(agy&&['4177','4180'].includes(endpoint.port))endpoint.port='4181';
 	else if(endpoint.port==='4177')endpoint.port='4179';
 	const ws=new WebSocket(endpoint);
@@ -5766,6 +5800,7 @@ function signIn(device=false,target){
 	ws.onclose=()=>finish(false,'로그인 서비스 연결이 끊겼습니다. 다시 시도하세요.');
 }
 async function submit(action,regenerate,now=false) {
+	if(action==='login'&&['codex','claude','agy'].includes(agent.value))return signIn();
 	if (!connected || pending || loadingChat) return;
 	const text = draft.value.trim();
 	if(!regenerate&&!action&&credentialLike(text)){
@@ -5797,7 +5832,6 @@ async function submit(action,regenerate,now=false) {
 		notice('터미널에서 설치를 마친 뒤 ‘다시 확인’을 누르세요.');
 		return;
 	}
-	if(action==='login'&&['codex','claude','agy'].includes(agent.value))return signIn();
 	let requestText=text;
 	if(!regenerate&&!action&&/^\/subagent\s/.test(text)){
 		if(!['claude','codex'].includes(agent.value))return notice('Claude Code 또는 Codex를 선택하세요.');
