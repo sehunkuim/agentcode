@@ -2,9 +2,21 @@
 export function chatLayout(context) {
  const {$,peer,active}=context;
  $('agents').querySelector('header strong')?.remove();
+
+ const toggle=document.createElement('button');
+ toggle.id='splitChat';
+ toggle.innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M8 2v12"/></svg>';
+ $('more').before(toggle);
  if(peer){
-  $('closeChat').title='Hide second chat';
-  $('closeChat').setAttribute('aria-label','Hide second chat');
+  toggle.title='Split chat';
+  toggle.setAttribute('aria-label',toggle.title);
+  toggle.onclick=()=>peer.expand();
+  peer.updateLayout=solo=>{
+   toggle.hidden=!solo;
+   $('closeChat').title=solo?'Hide chat':'Hide second chat';
+   $('closeChat').setAttribute('aria-label',$('closeChat').title);
+  };
+  peer.updateLayout(peer.solo());
   return;
  }
  const dock=document.createElement('div');
@@ -22,10 +34,6 @@ export function chatLayout(context) {
   const value=Number(localStorage.getItem(pref(name))??localStorage.getItem(name));
   return Number.isFinite(value)&&value>0?value:fallback;
  }
- const toggle=document.createElement('button');
- toggle.id='splitChat';
- toggle.innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M8 2v12"/></svg>';
- $('more').before(toggle);
  const sash=document.createElement('div');
  sash.id='chatSash';
  sash.setAttribute('role','separator');
@@ -34,7 +42,7 @@ export function chatLayout(context) {
  const frame=document.createElement('iframe');
  frame.id='secondChat';
  frame.title='Second conversation';
- let expanded=false;
+ let expanded=false,secondaryOnly=false;
  sash.setAttribute('aria-orientation','vertical');
  function theme(){
   const root=frame.contentDocument?.documentElement;
@@ -134,25 +142,34 @@ export function chatLayout(context) {
  }
  bindDrag($('split'),true);
  bindDrag(sash,false);
- function show(on,persist=true){
+ function show(on,persist=true,solo=false){
   expanded=on;
-  if(persist)localStorage[key]=String(on);
-  if(on&&!frame.isConnected){
-   frame.chatPeer={...context,collapse:()=>show(false),reveal:()=>{context.reveal();show(true)},ready:()=>{
+  secondaryOnly=solo;
+  if(persist)localStorage[key]=solo?'secondary':String(on);
+  if((on||solo)&&!frame.isConnected){
+   frame.chatPeer={...context,solo:()=>secondaryOnly,expand:()=>show(true),
+    collapse:()=>secondaryOnly?context.hide():show(false),
+    reveal:()=>{context.reveal();if(!secondaryOnly)show(true)},ready:()=>{
     theme();frame.dataset.ready='true';
-    if(expanded&&context.slot.controller.isActive(context.slot))frame.contentDocument.getElementById('draft').focus();
+    if((expanded||secondaryOnly)&&context.slot.controller.isActive(context.slot))frame.contentDocument.getElementById('draft').focus();
    }};
    frame.src='/?chat-pane';
    dock.append(sash,frame);
   }
   dock.classList.toggle('dual',on);
+  dock.classList.toggle('secondaryOnly',solo);
   toggle.title=on?'Hide second chat':'Split chat';
   toggle.setAttribute('aria-label',toggle.title);
   toggle.setAttribute('aria-pressed',String(on));
-  frame.hidden=sash.hidden=!on;
-  if(on)frame.chatPeer?.acknowledge?.();
+  $('agents').style.display=solo?'none':'';
+  if(solo)context.closeProjects?.();
+  frame.hidden=!on&&!solo;
+  sash.hidden=!on;
+  frame.chatPeer?.updateLayout?.(solo);
+  if(on||solo)frame.chatPeer?.acknowledge?.();
   else frame.chatPeer?.closeProjects?.();
   resize();
+  if(persist)notifyEditor();
  }
  toggle.onclick=()=>show(!expanded);
  sash.ondblclick=()=>ratio(.5,true);
@@ -166,7 +183,20 @@ export function chatLayout(context) {
  window.addEventListener('resize',resize);
  // A prewarmed SSH frame only creates its second socket on first use.
  // Mounting it collapsed must not clear the user's saved split.
- show(!context.slot.background && localStorage[key]==='true',false);
- return {dock,resize,notifyEditor,restore(){if(!expanded&&localStorage[key]==='true')show(true,false)},
+ function restore(){
+  const saved=localStorage[key];
+  show(saved==='true',false,saved==='secondary');
+ }
+ if(context.slot.background)show(false,false);else restore();
+ return {dock,resize,notifyEditor,restore,
+  solo:()=>secondaryOnly,
+  revealPrimary(){if(secondaryOnly)show(true)},
+  focusSecondary(){frame.contentDocument?.getElementById('draft')?.focus({preventScroll:true})},
+  closePrimary(){
+   if(!expanded)return false;
+   show(false,true,true);
+   this.focusSecondary();
+   return true;
+  },
   protectedState:()=>frame.chatPeer?.protectedState?.()||false};
 }

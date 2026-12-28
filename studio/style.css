@@ -2445,7 +2445,10 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 }
 #projectPane {flex:0 1 216px;min-width:0;overflow:hidden}
 #secondProjectPane {position:absolute;grid-area:1/1/2/2;inset:0 0 0 auto;width:min(240px,100%);z-index:15;box-shadow:-6px 0 16px #0003}
-.projectPane [hidden],.projectPane[hidden],#projectPane:has(+ #chatDock[hidden]),#chatDock:not(.dual) #secondProjectPane {display:none}
+.projectPane [hidden],.projectPane[hidden],#projectPane:has(+ #chatDock[hidden]),#chatDock:not(.dual,.secondaryOnly) #secondProjectPane {display:none}
+#chatDock.secondaryOnly {position:relative}
+#chatDock.secondaryOnly #secondProjectPane {left:0;right:auto}
+#agents #splitChat[hidden]{display:none}
 body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 #agents #chatProjectButton {display:inline-flex;flex:none}
 #agents #chatProjectButton[aria-expanded=true] {color:var(--accent);background:var(--studio-tint)}

@@ -1775,16 +1775,19 @@ function readingAnchor(id){
 		}
 	};
 }
-const layout=chatLayout({$,peer,slot,runtime,fire,listedChildren,snapshots,open,agent,active,reviewWrite,reveal:()=>setChat(true,false)});
+// The two chat documents share metadata only. Conversations, searches and
+// sockets stay pane-local, including while the other pane is hidden.
+const paneHistory=peer?.paneHistory||{};
+const layout=chatLayout({$,peer,slot,paneHistory,runtime,fire,listedChildren,snapshots,open,agent,active,reviewWrite,hide:()=>setChat(false),closeProjects:()=>$('projectPane')&&openRail(false,false),reveal:()=>setChat(true,false)});
 function viewingChat(){
-	return foreground()&&!document.hidden&&document.hasFocus()&&!$('agents').hidden&&
+	return foreground()&&!document.hidden&&document.hasFocus()&&!$('agents').hidden&&(peer||!layout.solo())&&
 		(!peer||(!window.frameElement.hidden&&!parent.document.getElementById('chatDock').hidden));
 }
 function acknowledge(){
 	if(viewingChat()&&selected)pool.seen(selected);
 }
 function revealReply(id){
-	if(peer)peer.reveal();else setChat(true,false);
+	if(peer)peer.reveal();else {layout.revealPrimary();setChat(true,false);}
 	if(selected!==id){
 		if(!shelf.canSwitchChat('chat'))return;
 		reset();select(id);
@@ -1805,11 +1808,11 @@ function setChat(open = $('agents').hidden, focus = true) {
 	window.dispatchEvent(new Event('resize'));
 	if (open) {
 		requestAnimationFrame(acknowledge);
-		if (focus) draft.focus({ preventScroll: true });
+		if (focus) layout.solo()?layout.focusSecondary():draft.focus({ preventScroll: true });
 		scrollEnd(true);
 	} else if (focus) execute('workbench.action.focusActiveEditorGroup');
 }
-$('closeChat').onclick = () => setChat(false);
+$('closeChat').onclick = () => {if(peer||!layout.closePrimary())setChat(false);};
 const bound = !peer && window.bindStudioChat(setChat, () => choose(active.host), sshAction,!native);
 window.addEventListener(
 	'keydown',
@@ -1836,8 +1839,7 @@ let chat,
 	selected = peer ? null : slot.frame ? slot.chatId : chatSession.chatId,
 	conversation = [],
 	uploads = [],
-	ref,
-	requestHistory = false;
+	ref;
 function send(o){
 	if(['accept','saved','reviewPair','watchReviews'].includes(o.op))o={...o,reviewSession:selected||null};
 	const payload=JSON.stringify({...active,agent:agent.value,...o,...shelf.scope()});
@@ -2329,13 +2331,7 @@ function renderApprovals(t,wrap,old,working){
 		}
 	}
 }
-function requestThreads() {
-	if(active.host!=='Local')return historyPanel();
-	if(shelf.scope().bot)return historyPanel();
-	if (agent.value === 'claude') return historyPanel();
-	if (agent.value !== 'codex') return resume();
-	browseCodex();
-}
+function requestThreads() {historyPanel();}
 function browseCodex() {
 	const p = dialog('Codex  /  ' + basename(active.root));
 	const top = el('div', '', p);
@@ -3708,7 +3704,7 @@ function observeSession(session,url){
 	function alertSession(){
 		if(active.host==='Local')return;
 		pool.notify(slot,id,agents[provider],()=>{
-			if(peer)peer.reveal();else setChat(true,false);
+			if(peer)peer.reveal();else {layout.revealPrimary();setChat(true,false);}
 			openInPane(scope);
 		});
 	}
@@ -3910,6 +3906,7 @@ function select(id) {
 	}
 }
 function openInPane(s) {
+	if(!peer)layout.revealPrimary();
 	if(key(s)!==key(active))return notice('원래 작업 폴더를 확인할 수 없습니다.');
 	if ((!s.id||s.id!==selected)&&!shelf.canSwitchChat('chat'))return;
 	const changed=shelf.useProjectHistory(s);
@@ -4213,7 +4210,7 @@ function cliTitle(s){
 function rememberThreads(w,agent,threads){
 	const scope=shelf.scope();
 	const byRef=new Map(threads.map(t=>[t.id,t]));
-	remoteThreads.set(key(w)+agent,{w,agent,threads,byRef,account:scope.account});
+	remoteThreads.set(key(w)+agent,{w:{host:w.host,root:w.root},agent,threads,byRef,account:scope.account,loaded:Date.now()});
 	// Update project copies in other SSH views even if this CLI thread has
 	// already been imported into the chat service.
 	const data=readProjects();
@@ -4258,10 +4255,35 @@ function readRemote(s){
 	send({op:'read',host:s.host,root:s.root,agent:s.agent,ref:s.ref,historyRequest:openingThread.token});
 	historyDraw?.();
 }
+function historyScope(){
+	if(!shelf||!chat)return null;
+	const {account,bot}=shelf.scope();
+	return JSON.stringify([active.host,active.root,bot||'',account||'',account?agent.value:'',chat?.url]);
+}
+const historySide=peer?'right':'left';
+function otherHistory(){
+	const other=paneHistory[peer?'left':'right'];
+	const scope=historyScope();
+	return scope&&other?.scope()===scope?other:null;
+}
+function importHistory(){
+	const other=otherHistory();
+	if(!other)return;
+	const ids=new Set(store.map(row=>row.id));
+	for(const row of other.rows())if(!ids.has(row.id))store.push({...row});
+	for(const [source,result] of other.threads){
+		if((remoteThreads.get(source)?.loaded||0)<result.loaded)remoteThreads.set(source,structuredClone(result));
+	}
+}
+paneHistory[historySide]={scope:historyScope,rows:()=>store,threads:remoteThreads,
+	refresh(){if(historyDraw){importHistory();historyDraw();}},
+};
+window.addEventListener('pagehide',()=>{delete paneHistory[historySide]},{once:true});
 function historyPanel() {
-	requestHistory = true;
-	if (connected) {send({ op: 'list' });loadRemoteHistory();}
-	else notice('Chat service unavailable');
+	importHistory();
+	showHistory();
+	if(connected){send({op:'list'});loadRemoteHistory();historyDraw?.();}
+	else notice('연결을 복구하는 동안 저장된 목록을 표시합니다.');
 }
 $('history').onclick = historyPanel;
 function agentMark(parent, id) {
@@ -5025,7 +5047,7 @@ function showHistory(organizeCurrent=false) {
 		}
 		list.scrollTop=scroll;
 	}
-	search.oninput = draw;
+	search.oninput = () => draw();
 	host.onchange=()=>{
 		const name=host.value;
 		if(name&&accessible.includes(name)){
@@ -5119,7 +5141,7 @@ function changeIdentity(restore=true,accountSwitch=false){
 	clearTimeout(reconnect);
 	if(chat){chat.onmessage=chat.onopen=chat.onclose=null;chat.close();}
 	for(const done of previewRequests.values())done({error:'Profile changed'});
-	busy=pending=connected=reviewReady=requestHistory=loadFiles=loginPending=false;
+	busy=pending=connected=reviewReady=loadFiles=loginPending=false;
 	refreshAccount=accountSwitch;
 	selected=restore?localStorage[chatKey()]:null;
 	ref=files=pendingSource=null;
@@ -5158,8 +5180,9 @@ function connect() {
 	chat.onopen = () => {
 		connected = true;
 		if(!peer)shelf.inspectOther();
+		importHistory();
 		loadingThreads.clear();
-		if(active.host!=='Local'||selected||!projectPane.hidden)loadRemoteHistory();
+		if(active.host!=='Local'||selected||historyDraw||!projectPane.hidden)loadRemoteHistory();
 		send({ op: 'watchReviews', ...active });
 		updateControls();
 		send({ op: 'list' });
@@ -5199,8 +5222,8 @@ function connect() {
 				const [source,{w,provider:agent}]=request;
 				loadingThreads.delete(source);
 				const title=w.host+' · '+agents[agent];
-				if(msg.threads){rememberThreads(w,agent,msg.threads);unavailableThreads.delete(title);}
-				else {remoteThreads.delete(source);unavailableThreads.add(title);}
+				if(msg.threads){rememberThreads(w,agent,msg.threads);unavailableThreads.delete(title);otherHistory()?.refresh();}
+				else {unavailableThreads.add(title);importHistory();}
 				historyDraw?.();drawRail();
 				return;
 			}
@@ -5288,10 +5311,8 @@ function connect() {
 			let changed=false;
 			for(const row of store)if(indexProject(projects,row))changed=true;
 			if(changed)saveProjects(projects);else drawRail();
-			if (requestHistory) {
-				requestHistory = false;
-				showHistory();
-			}
+			historyDraw?.();
+			otherHistory()?.refresh();
 			return;
 		}
 		if (msg.selected) {
@@ -6046,7 +6067,7 @@ document.addEventListener('focusin', event => {
 });
 slot.finish({
 	openFile:(file,line,column)=>openSource(file,line,column,[],true),
-	accounts:()=>chat?[shelf.accountState(1,()=>setChat(true,false)),$('secondChat')?.chatPeer?.accountState?.()].filter(Boolean):[],
+	accounts:()=>chat?[shelf.accountState(1,()=>{layout.revealPrimary();setChat(true,false)}),$('secondChat')?.chatPeer?.accountState?.()].filter(Boolean):[],
 	protectedState: async (reload = false) => !!(layout.protectedState() || pending || busy || backgroundRuns.size || chatDrafts.size || (reload && terminals.size) || draft.value.trim() || uploads.length || await execute('studio.hasUnsaved')),
 	refresh:refreshTargets,
 	showHiddenHost,
