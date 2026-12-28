@@ -2650,7 +2650,18 @@ function openReference(href,dirs=[]){
 	if(!ref)return notice('현재 작업 폴더에서 열 수 없는 경로입니다 · '+href);
 	return openSource(ref.path,ref.line,ref.column,ref.path.includes('/')?[]:dirs);
 }
+// Open the mapped *local* address, never forward the Ports table address a second time.
+if(!peer)$('workbench').addEventListener('click',event=>{
+	if(event.button!==0||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+	const cell=event.target.closest?.('.part.panel .ports-view-actionbar-cell-localaddress');
+	if(!cell)return;
+	const url=webUrl(cell.getAttribute('aria-label')||cell.textContent.trim());
+	if(!url||!isLoopback(url.hostname))return;
+	event.preventDefault();event.stopPropagation();
+	if(event.detail<2)window.open(url.href,'_blank','noopener,noreferrer');
+},true);
 function webUrl(value){
+	if(/^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?:[/?#]|$)/i.test(value))value='http://'+value;
 	if(!/^https?:\/\/[^\s\\]/i.test(value))return;
 	try{
 		const url=new URL(value);
@@ -2676,24 +2687,45 @@ function chooseWebLink(value){
 		try{await navigator.clipboard.writeText(address.textContent);copy.textContent='복사됨';}
 		catch{state.textContent='위 주소를 선택해 복사하세요.';}
 	});
+	let forwarded=false;
 	async function openLink(inIDE){
 		inside.disabled=outside.disabled=true;
+		let tab;
 		try{
-			if(remote){
+			if(remote&&!forwarded){
+				// Reserve a browser tab during the gesture. WebView2 hands real URLs to
+				// the Windows shell and cannot navigate a reserved about:blank window.
+				if(!inIDE&&!window.top.agentcodeNativeZoom){
+					tab=window.open('about:blank','_blank');
+					if(tab){
+						tab.opener=null;
+						tab.document.title='SSH · '+active.host;
+						tab.document.body.textContent='SSH 포트 연결 중…';
+					}
+				}
 				state.textContent=active.host+' · 포트 전달 연결 중…';
 				const local=await studioPorts.forward(port,url.protocol.slice(0,-1));
 				if(!card.isConnected||!$('popup').open)return;
 				url.hostname='127.0.0.1';
 				url.port=local.split(':').at(-1);
 				address.textContent=url.href;
+				forwarded=true;
+				if(!inIDE&&!tab&&!window.top.agentcodeNativeZoom){
+					state.textContent='새 창이 차단되었습니다. 외부 브라우저에서 열기를 다시 눌러 주세요.';
+					return;
+				}
 			}
 			if(inIDE)await execute('simpleBrowser.show',url.href);
+			else if(tab){
+				if(tab.closed)throw Error('브라우저 탭이 닫혔습니다. 다시 열어 주세요.');
+				tab.location.replace(url.href);tab=null;
+			}
 			else window.open(url.href,'_blank','noopener,noreferrer');
 			if(card.isConnected)$('popup').close();
 		}catch(error){
 			state.textContent=inIDE&&(!remote||address.textContent!==value)&&/simpleBrowser|command/i.test(error.message)
 				?'Simple Browser를 사용할 수 없습니다. 외부 브라우저에서 열어 주세요.':error.message;
-		}finally{inside.disabled=outside.disabled=false;}
+		}finally{tab?.close();inside.disabled=outside.disabled=false;}
 	}
 }
 function webAnchor(a,url){
@@ -2714,12 +2746,12 @@ function linkWebText(root){
 	const nodes=[];
 	while(walker.nextNode()){
 		const node=walker.currentNode;
-		if(/https?:\/\//i.test(node.data)&&!node.parentElement.closest('a,pre,button,div[data-code]'))nodes.push(node);
+		if(/https?:\/\/|(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d/i.test(node.data)&&!node.parentElement.closest('a,pre,button,div[data-code]'))nodes.push(node);
 	}
 	for(const node of nodes){
 		const part=document.createDocumentFragment();
 		let at=0;
-		for(const match of node.data.matchAll(/\bhttps?:\/\/[^\s<>"'\x60\\]+/gi)){
+		for(const match of node.data.matchAll(/(?:\bhttps?:\/\/|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(?=\d)|\[::1\]:(?=\d))[^\s<>"'\x60\\]+/gi)){
 			let value=match[0].replace(/[.,;:!?。，、。！？…]+$/u,'');
 			for(const [left,right] of [['(',')'],['[',']'],['{','}']]){
 				if(value.endsWith(right)&&value.split(right).length>value.split(left).length)value=value.slice(0,-1);
@@ -2745,11 +2777,9 @@ function restoreSourceLinks(parent){
 			if(/^[a-z]+:\/\//i.test(href)&&!/^file:/i.test(href))continue;
 			a.dataset.href=href;
 		}
-		if(/^https?:/i.test(href)){
-			const url=webUrl(href);
-			if(url)webAnchor(a,url);
-			continue;
-		}
+		const link=webUrl(href);
+		if(link){webAnchor(a,link);continue;}
+		if(/^https?:/i.test(href))continue;
 		const ref=sourceReference(href);
 		if(!ref)continue;
 		const {path}=ref;
@@ -4080,6 +4110,7 @@ function rememberThreads(w,agent,threads){
 		if(row&&indexProject(data,{...s,projectCopy:false,title:row.title,time:row.time*1000}))changed=true;
 	}
 	if(changed)saveProjects(data);
+	else if(selected&&key(w)===key(active)&&agent===currentSession()?.agent)drawRail();
 }
 function mergedHistory(data,hidden=false){
 	const rows=store.map(s=>({...s}));
@@ -4552,10 +4583,11 @@ function drawRail(){
 	const data=readProjects();
 	if(draftProject&&!data.folders.some(f=>f.id===draftProject))draftProject='';
 	const current=currentSession();
-	const customName=sessionAlias(data,current)||cliTitle(current);
+	const customName=(sessionAlias(data,current)||cliTitle(current)||current?.title||'').replace(/\s+/g,' ').trim();
 	const id=current?projectOf(data,current):draftProject;
 	const activeFolder=data.folders.find(f=>f.id===id);
 	const label=$('place');
+	label.classList.toggle('sessionTitle',!!customName);
 	label.lastChild.textContent=customName||activeFolder?.name||active.host+'  /  '+basename(active.root);
 	label.title=[customName,activeFolder?.name,active.host,active.root].filter(Boolean).join(' · ');
 	const welcome=$('welcome')?.querySelector('p');
@@ -4668,6 +4700,7 @@ window.addEventListener('storage',e=>{
 function linkProject(s){
 	if(!s.id)return;
 	const known=store.find(row=>row.id===s.id);
+	if(!s.title&&(known?.title||s.turns?.[0]?.prompt))s={...s,title:known?.title||s.turns[0].prompt.slice(0,120)};
 	if(s.running&&s.nativeTitle&&s.nativeTitle!==known?.nativeTitle){
 		const row=remoteThreads.get(key(s)+s.agent)?.byRef.get(s.ref);
 		if(row)Object.assign(row,{title:s.nativeTitle,named:true});
@@ -4678,7 +4711,7 @@ function linkProject(s){
 		if(known)Object.assign(known,meta);else store.unshift(meta);
 		drawRail();
 	}
-	if(recentProjectSession?.id===s.id&&recentProjectSession.ref===s.ref&&recentProjectSession.nativeTitle===s.nativeTitle)return;
+	if(recentProjectSession?.id===s.id&&recentProjectSession.ref===s.ref&&recentProjectSession.title===s.title&&recentProjectSession.nativeTitle===s.nativeTitle)return;
 	recentProjectSession={id:s.id,ref:s.ref,host:s.host,root:s.root,agent:s.agent,account:s.account,bot:s.bot,title:s.title,nativeTitle:s.nativeTitle};
 	if(!s.ref){
 		const data=readProjects();
@@ -4981,7 +5014,7 @@ function changeIdentity(restore=true,accountSwitch=false){
 	}
 	restoreMode();
 	if(restore&&!accountSwitch){draft.value='';setContext(null);clearImages();}
-	empty();input();updateControls();connect();
+	empty();drawRail();input();updateControls();connect();
 }
 // Switch an idle composer to the authenticated service. Existing sessions
 // and their review queues stay with the process that owns them.
@@ -5039,7 +5072,7 @@ function connect() {
 				if(foreground())delete chatSession.chatId;
 				localStorage.removeItem(chatKey());
 				conversation=[];busy=false;
-				empty();updateControls();loadCatalog();
+				empty();drawRail();updateControls();loadCatalog();
 				return notice(msg.warning||msg.error||'SSH 대화를 다시 불러오지 못했습니다.');
 			}
 			const request=[...loadingThreads].find(([,job])=>job.token===msg.historyRequest);
@@ -5170,7 +5203,7 @@ function connect() {
 				localStorage.removeItem(chatKey());
 				if(foreground())delete chatSession.chatId;
 				conversation=[]; busy=false;
-				empty();updateControls();
+				empty();drawRail();updateControls();
 				notice('저장된 대화를 찾지 못했습니다. 대화 목록에서 다시 선택하세요.');
 				loadCatalog();
 				return;

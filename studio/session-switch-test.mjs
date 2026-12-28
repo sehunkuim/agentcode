@@ -56,14 +56,17 @@ try{
   await page.click('#history');
   await page.locator('.historyRow').filter({hasText:title}).first().click();
   await page.waitForSelector('#turn-'+id+'t0');
+  assert.equal(await page.textContent('#place'),title);
  }
  await prompt('Alpha task');await page.waitForSelector('#turn-s1t0');
+ assert.equal(await page.textContent('#place'),'Alpha task');
  await prompt('Alpha followup');await page.waitForSelector('.queueRow');
  await page.fill('#draft','Alpha unsent');
  await page.setInputFiles('input[type=file]',{name:'fixture.png',mimeType:'image/png',
   buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
  await page.waitForSelector('#attachments img');
  await page.click('#start');await page.waitForSelector('#welcome');
+ assert.notEqual(await page.textContent('#place'),'Alpha task');
  assert(await page.isHidden('#stopAgent')&&await page.isHidden('.queueRow'));
  assert.equal(await page.inputValue('#draft'),'');
  assert.equal(await page.locator('#attachments img').count(),0);

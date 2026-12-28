@@ -19,6 +19,14 @@ try{
  }));
  await p.goto('http://127.0.0.1:4173');
  await p.waitForSelector('#welcome');await p.fill('#draft','localhost');await p.press('#draft','Enter');
+ await p.click('a.webLink');
+ const popup=p.waitForEvent('popup');
+ await p.click('#openExternal');
+ const tab=await popup;
+ await tab.waitForURL(url);
+ assert.equal(await tab.locator('body').innerText(),'Loopback preview works');
+ await tab.close();
+ console.log('PASS external browser tab loads real loopback page');
  await p.click('a.webLink');await p.click('#openInIDE');
  for(let i=0;i<65&&!p.frames().find(f=>f.url().startsWith(url.split("#")[0]));i++)await p.waitForTimeout(250);
  const frame=p.frames().find(f=>f.url().startsWith(url.split("#")[0]));
