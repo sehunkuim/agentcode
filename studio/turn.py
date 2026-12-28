@@ -35,7 +35,7 @@ SCAN_CAP=24000
 SOURCE_BYTES=1024 * 1024
 SKIP_DIRS={'.git','.svn','.hg','.venv','.tox','.mypy_cache','.pytest_cache','.ruff_cache',
 			 'node_modules','__pycache__','dist','out','target','.cache','site-packages',
-			 'dist-packages','__pypackages__','.ssh','.gnupg','.codex','.claude','.agentcode'}
+			 'dist-packages','__pypackages__','.ssh','.gnupg','.codex','.claude','.agentcode','.agcode','.gemini'}
 SOURCE_EXT=set('py pyi pyw js jsx ts tsx mjs cjs c cpp cu cuh h hpp rs go java cs kt swift rb php lua sh bash ps1 sql r md html css scss vue svelte toml yaml yml json jsonc ini cfg xml'.split())
 BINARY_EXT=set('pyc pyo so dll exe class a o obj zip gz xz tar whl bin safetensors pt pth ckpt jpg jpeg png gif webp mp4 pdf npy npz parquet'.split())
 
@@ -828,7 +828,12 @@ def agy_action(step,actions):
 	cwd=field('cwd','workingdirectory','workdir')
 	if cwd:event['cwd']=cwd
 	command=field('commandline','command','cmd','shellcommand')
-	if command or name=='run_command':
+	if name=='schedule':
+		event['type']='schedule'
+		seconds=number('durationseconds','duration','delayseconds')
+		if seconds:event.setdefault('durationSeconds',seconds)
+		event.setdefault('startedAt',int(time.time()*1000))
+	elif command or name=='run_command':
 		event['type']='commandExecution'
 		if command:event['command']=command
 	elif name in ('read_file','view_file','view_file_outline','read_text_file','read_file_range','view_code_item','open_file'):
@@ -952,6 +957,299 @@ def agy_login_error(text):
 		if re.search(pattern,plain):
 			return category
 	return 'agyFailed'
+
+# AGY print mode owns its language server. Closing its stdin ends background
+# tools, even with a saved conversation ID. Hold the original NDJSON stream
+# only while it has work. The SSH relay still owns each individual turn.
+def agy_ref(req):
+	args=req['cmd']
+	return args[args.index('--conversation')+1] if '--conversation' in args else req.get('ref')
+
+
+def agy_transcript(sid):
+	if not isinstance(sid,str) or not re.fullmatch(r'[a-fA-F0-9-]{32,40}',sid):return
+	root=Path.home()
+	for name in ('.gemini','antigravity-cli','brain',sid,'.system_generated','logs','transcript.jsonl'):
+		root=root/name
+		if root.is_symlink():return
+	return root
+
+
+def agy_wait_text(sid, prompt, started, previous=None):
+	# The schedule tool can suppress stdout for minutes after a public reply
+	# has already been committed. Never read thought fields or other turns.
+	try:
+		path=agy_transcript(sid)
+		if not path or not path.is_file():return ''
+		stamp=path.stat()
+		if stamp.st_mtime<started-1 or previous==(stamp.st_size,stamp.st_mtime_ns):return ''
+		with path.open('rb') as f:
+			f.seek(max(0,os.fstat(f.fileno()).st_size-256*1024))
+			if f.tell():f.readline()
+			lines=f.readlines()
+		answer=[]
+		scheduled=False
+		for line in reversed(lines):
+			row=json.loads(line)
+			kind=row.get('type')
+			if row.get('source')=='USER_EXPLICIT' and kind=='USER_INPUT':
+				if not scheduled or not prompt or prompt.strip() not in str(row.get('content','')):return ''
+				return '\n\n'.join(reversed(answer))
+			if row.get('source')!='MODEL' or kind!='PLANNER_RESPONSE' or row.get('status')!='DONE':continue
+			if any(c.get('name')=='schedule' for c in row.get('tool_calls') or []):
+				scheduled=True
+			elif not scheduled and not row.get('tool_calls') and isinstance(row.get('content'),str):
+				answer.append(row['content'].strip())
+	except (OSError,ValueError,TypeError,AttributeError):
+		pass
+	return ''
+
+
+def agy_children(pid):
+	# Linux lists direct children per thread. No system-wide ps, GPU probe
+	# or command-line matching. Start time prevents PID reuse.
+	found=set()
+	try:
+		for path in Path('/proc/%d/task'%pid).glob('*/children'):
+			try:children=path.read_text().split()
+			except OSError:continue
+			for child in children:
+				try:
+					stat=Path('/proc',child,'stat').read_bytes().rsplit(b') ',1)[1].split()
+					if stat[0]!=b'Z':found.add((child,stat[19]))
+				except (OSError,IndexError):pass
+	except OSError:pass
+	return found
+
+
+def agy_address(req,sid):
+	import hashlib
+	args=list(req['cmd'])
+	if '--conversation' in args:
+		pos=args.index('--conversation')
+		del args[pos:pos+2]
+	# Do not reuse a full-permission process in another account, directory,
+	# model, permission mode or session. No address contains a user path.
+	scope=(os.getuid(),str(Path.home()),req.get('profileHost'),os.getcwd(),args,sid)
+	return '\0agcode.agy.'+hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def agy_own_socket(channel):
+	import socket,struct
+	return struct.unpack('3i',channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]==os.getuid()
+
+
+def agy_serve(req,peer):
+	import select,socket
+	cli=subprocess.Popen(req['cmd'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+						 start_new_session=True)
+	listener=None
+	sid=agy_ref(req)
+	jobs=set()
+	buffer=bytearray()
+	outputs=[cli.stdout,cli.stderr]
+	try:
+		while True:
+			peer.settimeout(12)
+			peer.sendall(b'R')
+			with peer.makefile('rb') as stream:
+				payload=stream.readline(4*1024*1024)
+			if not payload.endswith(b'\n'):return
+			prompt=json.loads(payload)['message']['content']
+			peer.settimeout(None)
+			started=time.time()
+			previous=None
+			path=agy_transcript(sid)
+			if path:
+				try:
+					stamp=path.stat()
+					previous=(stamp.st_size,stamp.st_mtime_ns)
+				except OSError:pass
+			# Snapshot before submitting. A fast command can already have
+			# spawned by the time we read the first stdout frame.
+			baseline=agy_children(cli.pid)
+			cli.stdin.write(payload)
+			cli.stdin.flush()
+			waiting=False
+			next_check=0
+			preview=sent=''
+			buffer.clear()
+			ran=False
+			finished=False
+			while not finished:
+				timeout=max(0,next_check-time.monotonic()) if waiting else None
+				ready=select.select([peer,*outputs],[],[],timeout)[0]
+				if peer in ready:
+					# A bridge restart leaves the SSH lease open. Only a real
+					# cancellation / dead adapter closes this local connection.
+					if cli.poll() is None:cli.terminate()
+					return
+				if waiting and time.monotonic()>=next_check:
+					text=agy_wait_text(sid,prompt,started,previous) if not sent and not preview else ''
+					if text and not preview and not sent:
+						preview=text
+						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
+							step_type='agent_response',text_delta=text))).encode()+b'\n')
+					if preview or sent:waiting=False
+					else:next_check=time.monotonic()+(2 if time.time()-started<30 else 10)
+				if cli.stderr in ready:
+					chunk=os.read(cli.stderr.fileno(),16384)
+					if not chunk:outputs.remove(cli.stderr)
+					else:peer.sendall(b'\0E'+json.dumps(chunk.decode(errors='replace')[-2500:]).encode()+b'\n')
+				if cli.stdout not in ready:continue
+				chunk=os.read(cli.stdout.fileno(),65536)
+				if not chunk:
+					peer.sendall(b'\0X%d\n'%cli.wait(timeout=3))
+					return
+				buffer.extend(chunk)
+				while b'\n' in buffer:
+					raw,_,buffer=buffer.partition(b'\n')
+					try:data=json.loads(raw)
+					except ValueError:continue
+					if not isinstance(data,dict):continue
+					result=data.get('result') or {}
+					if not isinstance(result,dict):result={}
+					sid=sid or data.get('conversation_id') or result.get('conversation_id')
+					step=data.get('step_update') or {}
+					if not isinstance(step,dict):step={}
+					if step.get('step_type')=='tool':
+						name=step.get('tool_name')
+						if name=='schedule':
+							waiting=not preview and not sent
+							next_check=0
+						if name=='run_command':
+							ran=True
+					elif step.get('step_type')=='agent_response' and step.get('text_delta'):
+						# Clip only the prefix already displayed during the wait.
+						delta=step['text_delta']
+						if preview and len(sent)<len(preview) and preview.startswith(sent):
+							match=preview[len(sent):]
+							if match.startswith(delta) or delta.startswith(match):
+								step['text_delta']=delta[len(match):]
+								raw=json.dumps(data).encode()
+						sent+=delta
+					# Some versions put the post-timer answer only in result.
+					# The legacy bridge otherwise drops it once a preview exists.
+					final=result.get('response')
+					if (data.get('event')=='result' and preview and isinstance(final,str)
+							and (not sent or sent.strip()==preview) and final.strip() not in ('',preview)):
+						extra=final[len(preview):] if final.startswith(preview) else '\n\n'+final
+						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
+							step_type='agent_response',text_delta=extra))).encode()+b'\n')
+					peer.sendall(raw+b'\n')
+					if data.get('event')=='result':
+						finished=True
+						break
+			# One result is one turn. Ordinary turns release the CLI immediately.
+			if ran:
+				current=agy_children(cli.pid)
+				# Keep only newly launched children, never a pre-existing MCP
+				# server or helper whose lifetime matches the CLI itself.
+				jobs.update(current-baseline)
+			if jobs:jobs.intersection_update(agy_children(cli.pid))
+			if not jobs or not sid:
+				peer.sendall(b'\0X0\n')
+				return
+			if not listener:
+				listener=socket.socket(socket.AF_UNIX)
+				listener.bind(agy_address(req,sid))
+				listener.listen(1)
+			peer.sendall(b'\0K\n\0X0\n')
+			peer.close()
+			# Sleep in select. Drain asynchronous notifications between turns
+			# without attributing them to the next prompt.
+			next_reap=time.monotonic()+15
+			while True:
+				ready=select.select([listener,*outputs],[],[],max(0,next_reap-time.monotonic()))[0]
+				for fd in outputs[:]:
+					if fd in ready and not os.read(fd.fileno(),65536):
+						if fd==cli.stdout:return
+						outputs.remove(fd)
+				if listener in ready:
+					peer,_=listener.accept()
+					if agy_own_socket(peer):break
+					peer.close()
+				if time.monotonic()>=next_reap:
+					next_reap=time.monotonic()+15
+					jobs.intersection_update(agy_children(cli.pid))
+					if not jobs:return
+	finally:
+		if listener:listener.close()
+		peer.close()
+		cli.stdin.close()
+		try:cli.wait(timeout=3)
+		except subprocess.TimeoutExpired:
+			cli.terminate()
+			try:cli.wait(timeout=2)
+			except subprocess.TimeoutExpired:cli.kill();cli.wait()
+
+
+def agy_stream(req):
+	import socket
+	sid=agy_ref(req)
+	channel=socket.socket(socket.AF_UNIX)
+	if sid:
+		try:channel.connect(agy_address(req,sid))
+		except (ConnectionRefusedError,FileNotFoundError):channel.close()
+		else:
+			if not agy_own_socket(channel):raise PermissionError('Unexpected Antigravity owner')
+	else:channel.close()
+	if channel.fileno()<0:
+		channel,peer=socket.socketpair()
+		# Fork before starting any reader threads. The owner holds no SSH,
+		# transcript, lease or terminal descriptors from the turn adapter.
+		if os.fork()==0:
+			try:
+				channel.close()
+				os.setsid()
+				with open(os.devnull,'r+b') as f:
+					for fd in range(3):os.dup2(f.fileno(),fd)
+				for fd in os.listdir('/proc/self/fd'):
+					if int(fd)>2 and int(fd)!=peer.fileno():
+						try:os.close(int(fd))
+						except OSError:pass
+				agy_serve(req,peer)
+			except Exception:
+				try:peer.sendall(b'\0X1\n')
+				except OSError:pass
+			finally:os._exit(0)
+		peer.close()
+	# No prompt has been sent yet. A second pane must not silently enqueue
+	# a write into a busy CLI or replay an ambiguous request.
+	channel.settimeout(5)
+	try:
+		if channel.recv(1)!=b'R':raise ConnectionError('Antigravity stream unavailable')
+	except socket.timeout:
+		channel.close()
+		emit(data=dict(type='error',message='이 대화에서 다른 요청이 실행 중입니다.'))
+		sys.exit(1)
+	channel.settimeout(None)
+
+	class Stream:
+		stderr=()
+		code=1
+		def __init__(self):
+			self.stdin=self
+			self.stdout=self.read()
+		def write(self,data):channel.sendall(data)
+		def close(self):pass # the owner keeps CLI stdin open until result
+		def read(self):
+			with channel,channel.makefile('rb') as pipe:
+				for line in pipe:
+					if line.startswith(b'\0X'):
+						self.code=int(line[2:])
+						break
+					if line.startswith(b'\0E'):emit(diagnostic=json.loads(line[2:]))
+					elif line.startswith(b'\0K'):emit(background=True)
+					else:yield line
+		def wait(self):return self.code
+	def cancel(*_):
+		try:channel.shutdown(socket.SHUT_RDWR)
+		except OSError:pass
+	signal.signal(signal.SIGTERM,cancel)
+	signal.signal(signal.SIGHUP,cancel)
+	return Stream(),cancel
+
 
 def start_cli(request, stderr):
 	child=subprocess.Popen(request['cmd'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
@@ -1312,7 +1610,11 @@ def main():
 			event['activity']=activity
 		emit(**event)
 	prepare_attachments(request)
-	child,cancel=start_cli(request,subprocess.PIPE)
+	if (sys.platform=='linux' and request.get('agent')=='agy' and not request.get('query')
+			and not request.get('login') and not request.get('acp') and '--input-format' in request['cmd']
+			and 'stream-json' in request['cmd']):
+		child,cancel=agy_stream(request)
+	else:child,cancel=start_cli(request,subprocess.PIPE)
 	control=os.dup(0)
 	def listen():
 		if os.read(control, 32).strip() in (b'stop', b''):

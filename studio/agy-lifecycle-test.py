@@ -1,0 +1,115 @@
+"""Linux only. Exercise the turn adapter with a disposable NDJSON CLI, never a provider."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import uuid4
+
+
+fixture = r"""
+import json,os,sys,time,subprocess
+from pathlib import Path
+
+def send(**event):
+    print(json.dumps(event),flush=True)
+
+sid=sys.argv[1]
+path=Path.home()/'.gemini'/'antigravity-cli'/'brain'/sid/'.system_generated'/'logs'/'transcript.jsonl'
+path.parent.mkdir(parents=True,exist_ok=True)
+child=None
+try:
+    for line in sys.stdin:
+        prompt=json.loads(line)['message']['content']
+        send(conversation_id=sid)
+        if prompt=='train':
+            send(step_update=dict(step_type='tool',step_index=1,tool_name='run_command',state='ACTIVE'))
+            child=subprocess.Popen([sys.executable,'-c','import time;from pathlib import Path;time.sleep(4);Path("done").touch()'])
+            send(step_update=dict(step_type='tool',step_index=1,tool_name='run_command',state='DONE',
+                                  tool_info=dict(output='Running in background')))
+        if prompt in ('timer','stop','final'):
+            with path.open('a') as log:
+                for row in [dict(source='USER_EXPLICIT',type='USER_INPUT',content=prompt),
+                            dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',tool_calls=[dict(name='schedule')]),
+                            dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',thinking='do not forward',content='sample reply')]:
+                    print(json.dumps(row),file=log)
+            send(step_update=dict(step_type='tool',step_index=2,tool_name='schedule',state='ACTIVE',
+                                  tool_info=dict(parameters=dict(DurationSeconds='240',Prompt='do not forward'))))
+            time.sleep(3)
+            for delta in (() if prompt=='final' else ('sample ','reply',' extra')):
+                send(step_update=dict(step_type='agent_response',text_delta=delta))
+            send(step_update=dict(step_type='tool',step_index=2,tool_name='schedule',state='DONE'))
+        send(event='result',result=dict(conversation_id=sid,response=('sample reply extra' if prompt in ('timer','final') else str(os.getpid())),status='OK'))
+finally:
+    if child and child.poll() is None:
+        child.terminate()
+        child.wait()
+"""
+
+def run(adapter):
+    with tempfile.TemporaryDirectory() as path:
+        root=Path(path)
+        cli=root/'fixture.py'
+        cli.write_text(fixture)
+        bridge=root/'turn.py'
+        bridge.write_text(adapter)
+        sid=str(uuid4())
+
+        def ask(prompt,resume=True,mode='full'):
+            args=[sys.executable,str(cli),sid,'--input-format','stream-json','--output-format','stream-json','--mode',mode]
+            if resume:args+=['--conversation',sid]
+            env={**os.environ,'HOME':path,'USERPROFILE':path}
+            req=dict(cmd=args,root=path,agent='agy',profileHost='fixture',isBot=True,
+                     input=json.dumps(dict(event='user',message=dict(content=prompt)))+'\n')
+            events=[]
+            proc=subprocess.Popen([sys.executable,'-I','-u',str(bridge)],cwd=path,env=env,
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            with proc:
+                print(json.dumps(req),file=proc.stdin,flush=True)
+                for line in proc.stdout:
+                    event=json.loads(line)
+                    events.append(event)
+                    if prompt in ('stop','timer','final') and event.get('data',{}).get('step_update',{}).get('text_delta'):
+                        if not any(e.get('data',{}).get('step_update',{}).get('text_delta') for e in events[:-1]):
+                            assert event['data']['step_update']['text_delta']=='sample reply'
+                    if prompt=='stop' and event.get('data',{}).get('step_update',{}).get('text_delta'):
+                        print('stop',file=proc.stdin,flush=True)
+                assert not proc.wait(timeout=6) or prompt=='stop'
+            assert 'do not forward' not in str(events),[list(e) for e in events if 'do not forward' in str(e)]
+            if prompt in ('timer','stop','final'):
+                activity=next(e['activity'] for e in events if 'activity' in e)
+                assert activity['durationSeconds']==240
+                text=''.join(e.get('data',{}).get('step_update',{}).get('text_delta','') for e in events)
+                assert text==('sample reply' if prompt=='stop' else 'sample reply extra'),repr(text)
+                return
+            pid=next(int(e['data']['result']['response']) for e in events if e.get('data',{}).get('event')=='result')
+            return pid,any(e.get('background') for e in events)
+
+        pid,kept=ask('train',False)
+        if '--baseline' in sys.argv:
+            assert not kept and ask('status')[0]!=pid and not (root/'done').exists()
+            print('Reproduced: CLI restarted and its background child was terminated')
+            return
+        assert kept and ask('status')==(pid,True)
+        other,kept=ask('status',mode='plan')
+        assert other!=pid and not kept
+        print('PASS same conversation reused CLI, separate permissions isolated')
+        ask('timer')
+        for _ in range(50):
+            if (root/'done').exists():break
+            time.sleep(.1)
+        assert (root/'done').exists()
+        print('PASS job completed across turns, scheduled reply shown once')
+        ask('final')
+        ask('stop')
+        print('PASS stop retains reply before timer expires')
+        for _ in range(36):
+            if not Path('/proc',str(pid)).exists():break
+            time.sleep(.5)
+        assert not Path('/proc',str(pid)).exists()
+        print('PASS idle CLI released')
+
+if __name__=='__main__':
+    run(Path(__file__).with_name('turn.py').read_text(encoding='utf8'))

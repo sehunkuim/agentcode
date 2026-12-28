@@ -94,6 +94,17 @@ try{
  await expectLabel('재연결 중');
  send({...running,activities:{cmd:{...job,type:'Tool',label:'command_status',command:''}}});
  await expectLabel('실행 결과 대기 중');
+ const timerActivity={id:'timer',type:'schedule',label:'schedule',durationSeconds:240,startedAt:Date.now(),status:'inProgress'};
+ const scheduled={...running,activities:{timer:timerActivity},phase:'answering',answer:'중간 결과를 확인했습니다.'};
+ send(scheduled);
+ await expectLabel('예약 대기 중');
+ await p.waitForFunction(()=>document.querySelector('#turn-20 .body')?.textContent.includes('중간 결과'),null,{timeout:4000});
+ assert.match(await strip.innerText(),/약 (4:00|3:5\d) 남음/);
+ assert.match(await p.locator('#turn-20').innerText(),/4분 뒤 다시 확인/);
+ send({...scheduled,stopped:true,stopReason:'queue',error:'Stopped',activities:{timer:{...timerActivity,status:'interrupted'}}},false);
+ await strip.waitFor({state:'hidden',timeout:3500});
+ await p.waitForFunction(()=>document.querySelector('#turn-20')?.innerText.includes('이전 요청을 중지'),null,{timeout:4000});
+ assert.match(await p.locator('#turn-20').innerText(),/중간 결과/);
  const finished={...running,activities:{cmd:{...job,status:'completed'}}};
  send({...finished,phase:'thinking'});
  await expectLabel('생각 중');

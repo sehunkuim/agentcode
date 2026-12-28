@@ -90,6 +90,10 @@ function shell(command, event){
 }
 export function describe(a) {
 	const name=a.type||a.label;
+	if(name==='schedule'||a.label==='schedule'){
+		const seconds=a.durationSeconds;
+		return {kind:'schedule',target:seconds?(seconds%60?seconds+'초':seconds/60+'분')+' 뒤 다시 확인':'예약된 작업'};
+	}
 	const path=a.file_path||a.notebook_path||a.path;
 	if(name==='Read')return {kind:'read',path,cwd:a.cwd,...readRange(a)};
 	if(['Write','Edit','MultiEdit','NotebookEdit','fileChange'].includes(name))
@@ -462,6 +466,7 @@ export function expandActions(actions,changes,root){
 	return rows;
 }
 const labels={
+	schedule:['예약 완료','예약 대기 중','예약','code'],
 	read:['Analyzed','Analyzing','Analyze','file'],edit:['Edited','Editing','Edit','file'],
 	list:['Listed','Listing','List','folder'],search:['Searched','Searching','Search','search'],
 	test:['Ran tests','Testing','Test','code'],run:['Ran','Running','Run','code'],tool:['Used','Using','Use','code']
@@ -520,7 +525,7 @@ export function activityLocation(step,event,root){
 	return {...location,start,end,column};
 }
 function aggregate(items){
-	const names={read:'Analyzed file',edit:'Edited file',list:'Explored directory',search:'Searched',run:'Ran command',test:'Ran tests',tool:'Used tool'};
+	const names={schedule:'예약 작업',read:'Analyzed file',edit:'Edited file',list:'Explored directory',search:'Searched',run:'Ran command',test:'Ran tests',tool:'Used tool'};
 	const kinds=[...new Set(items.map(a=>a.kind))];
 	return kinds.map((kind,i)=>i?names[kind].toLowerCase():names[kind]).join(', ');
 }
@@ -701,7 +706,7 @@ export function timeline(t,wrap,old,working,ui){
 	const head=el('summary','',group);
 	const failed=failedAction;
 	const denied=events.filter(deniedAction).length;
-	const failures=events.filter(failed).length-denied;
+	const failures=events.filter(a=>failed(a)&&!(a.status==='interrupted'&&(a.type==='schedule'||a.label==='schedule'))).length-denied;
 	const waiting=working&&Object.keys(t.approvals||{}).length;
 	const elapsed=(t.finishedAt||0)-t.time;
 	const live=a=>working&&!failed(a)&&!['completed','success','unknown'].includes(a.status);
@@ -729,7 +734,8 @@ export function timeline(t,wrap,old,working,ui){
 		const watching=!!a.fullCommand&&opened.has(String(a.sourceId));
 		row.dataset.action=a.id;row.open=watching||opened.has(String(a.id));
 		const summary=el('summary','',row);
-		if(deniedAction(a))el('span','실행 안 함',summary).className='eventDenied';
+		if(step.kind==='schedule'&&a.status==='interrupted')el('span','예약 중단',summary).className='eventVerb';
+		else if(deniedAction(a))el('span','실행 안 함',summary).className='eventDenied';
 		else if(failed(a))el('span','Failed · '+verb,summary).className='eventError';
 		else el('span',a.status==='unknown'?verb:running?present:past,summary).className=running?'eventLive':'eventVerb';
 		const path=step.path;
@@ -806,7 +812,9 @@ export function timeline(t,wrap,old,working,ui){
 		}
 		icon(summary,'chevron');
 		const raw=a.command||a.files?.join('\n')||[path,a.pattern].filter(Boolean).join('\n');
-		if(!raw&&!a.output&&!preview)el('small',running?'CLI에서 실행 정보를 기다리고 있습니다.':'이 단계에는 도구 이름만 저장되어 있습니다.',row);
+		if(step.kind==='schedule')el('small',running?'CLI가 타이머를 설정했습니다. 대기 중에도 메시지를 대기열에 추가할 수 있습니다.':
+			a.status==='interrupted'?'예약을 기다리는 도중 중지 신호를 받았습니다.':'예약 대기가 끝났습니다.',row);
+		else if(!raw&&!a.output&&!preview)el('small',running?'CLI에서 실행 정보를 기다리고 있습니다.':'이 단계에는 도구 이름만 저장되어 있습니다.',row);
 		if(raw&&(!preview||a.command||failed(a)))el('pre',raw,row);
 		if(a.command&&step.cwd)el('small',step.cwd,row).className='activityDirectory';
 		if(a.fullCommand){

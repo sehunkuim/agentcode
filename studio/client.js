@@ -1973,7 +1973,6 @@ runLabel.setAttribute('role','status');
 const runClock=el('time','',runStatus);
 runClock.title='이번 요청의 전체 경과 시간';
 const runQuiet=el('small','',runStatus);
-runQuiet.title='CLI에서 새 활동이 도착하지 않은 시간입니다. 명령은 계속 실행 중일 수 있습니다.';
 const runInspect=button(runStatus,'상세 보기',()=>{
 	const current=$('turn-'+runTurn);
 	if(!current)return;
@@ -1985,7 +1984,7 @@ const runInspect=button(runStatus,'상세 보기',()=>{
 	row.querySelector('details.originalCommand')?.setAttribute('open','');
 	row.scrollIntoView({block:'center',behavior:'instant'});
 },'실행 중인 명령과 출력 보기');
-let runTimer,runTurn,runAction,runStart,lastProgress,runSignal,runSession;
+let runTimer,runTurn,runAction,runStart,lastProgress,runSignal,runSession,runWake;
 function tickRunStatus(){
 	if(runStatus.hidden||document.hidden||$('agents').hidden||!foreground())return;
 	const now=Date.now(),seconds=Math.max(0,Math.floor((now-runStart)/1000));
@@ -1993,7 +1992,11 @@ function tickRunStatus(){
 	const elapsed=mmss(seconds);
 	if(runClock.textContent!==elapsed)runClock.textContent=elapsed;
 	const idle=Math.max(0,Math.floor((now-lastProgress)/1000));
-	const hint=idle>=30&&!runStatus.classList.contains('needsInput')?'새 활동 없음 '+mmss(idle):'';
+	const remaining=runWake?Math.ceil((runWake-now)/1000):0;
+	const hint=runWake?(remaining>0?'약 '+mmss(remaining)+' 남음':'재개 응답 대기'):
+		idle>=30&&!runStatus.classList.contains('needsInput')?'새 활동 없음 '+mmss(idle):'';
+	const title=runWake?'CLI가 요청한 예약 시간 기준입니다. 실제 재개 시간은 달라질 수 있습니다.':'CLI에서 새 활동이 도착하지 않은 시간입니다. 명령은 계속 실행 중일 수 있습니다.';
+	if(runQuiet.title!==title)runQuiet.title=title;
 	if(runQuiet.textContent!==hint)runQuiet.textContent=hint;
 }
 function syncRunStatus(){
@@ -2020,7 +2023,9 @@ function syncRunStatus(){
 	const recovering=!connected||!agentRecovery.hidden;
 	const sleep=command.length<256&&command.trim().match(/^(?:(?:\S*\/)?(?:bash|sh|zsh|dash)\s+-[a-z]*c\s+['"])?(?:\/(?:usr\/)?bin\/)?sleep\s+(\d+(?:\.\d+)?[smhd]?)(?:['"])?\s*$/i);
 	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
-	const label=recovering?'재연결 중':approval?'승인 대기 중':t.phase==='thinking'?'생각 중':
+	const scheduled=live?.type==='schedule'||live?.label==='schedule';
+	runWake=scheduled&&!approval&&!recovering&&live.durationSeconds&&live.startedAt?live.startedAt+live.durationSeconds*1000:0;
+	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.phase==='thinking'?'생각 중':
 		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
@@ -2582,7 +2587,7 @@ function queueAction(op,key,fields={}){
 		rows.splice(rows.indexOf(row),1);rows.unshift(row);state.paused=false;
 		if(busy){
 			state.interrupt=key;
-			send({op:'stop',id:selected});
+			send({op:'stop',id:selected,reason:'queue'});
 		}
 	}
 	drainLocal();
@@ -3655,7 +3660,10 @@ function renderTurn(t, working, target=stream) {
 	const emptyReply=!answer.trim()&&!working&&!t.stopped;
 	const denied=emptyReply&&Object.values(t.activities||{}).some(deniedAction);
 	const oldEmpty=t.error==='No response received. Check your agent account.';
-	const message=oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
+	const message=t.stopped?(t.stopReason==='queue'?'다음 메시지를 바로 보내기 위해 이전 요청을 중지했습니다.':
+		t.stopReason==='user'?'중지 요청으로 실행을 종료했습니다.':'중지 신호로 실행이 끝났습니다.'):
+		oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
+	if(!working&&t.background)el('small','응답 종료 시 서버에서 백그라운드 작업을 계속 실행했습니다.',wrap);
 	if(emptyReply&&/already has an active writer|작업이 끝나면 다시 보내 주세요/.test(message||t.warning||'')){
 		const note=el('div','',wrap);
 		note.className='deniedNote';

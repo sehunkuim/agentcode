@@ -418,6 +418,7 @@ function queueRequest(ws,s,r){
    queue.unshift(row);
    s.interruptKey=row.key;
    current.stopped=true;
+   current.stopReason='queue';
    s.proc.stdin.write('stop\n');
   }else if(r.immediate==='steer'&&s.agent==='codex'&&!current.login&&!row.images.length&&
            Object.keys(s.options).every(k=>row[k]===s.options[k])){
@@ -500,6 +501,7 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
   try{
    const event=JSON.parse(line);
    if(event.steered)return steerResult(s,t,event.steered);
+   if(event.background===true)t.background=true;
    const data=event.data;
    if(data)consume(s,t,data);
    // Transport heartbeats, quota refreshes and workspace scans are not agent progress.
@@ -585,7 +587,7 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
    else if(!t.error&&/authentication failed|login required|unauthorized|not signed in|invalid API key/i.test(diagnostic))t.error='Sign in or check access on '+s.host;
    else t.error ||= '에이전트 실행이 중단됐습니다. 종료 코드 '+(code??'없음');
   }else if(login){t.answer='Signed in.';delete t.link}
-  else if(!t.answer&&!t.partial&&!t.changes.length){
+  else if(!t.answer&&!t.partial&&(!t.changes.length||Object.values(t.activities||{}).some(a=>a.type==='schedule'))){
    const steps=Object.values(t.activities||{});
    if(steps.some(a=>a.status==='declined'))t.outcome='denied';
    else t.error ||= steps.length?'에이전트가 작업 후 최종 답변을 보내지 않았습니다.':'에이전트가 빈 응답을 반환했습니다.';
@@ -918,7 +920,7 @@ hub.on('connection',(ws,req)=>{
     if(!pair)throw Error('Full comparison unavailable for this file. Use the inline preview.');
     return send({pair,file:r.file,turn:r.turn,id:s.id});
    }
-   if(r.op==='stop'&&s?.proc){delete s.interruptKey;s.turns.at(-1).stopped=true;s.proc.stdin.write('stop\n');return}
+   if(r.op==='stop'&&s?.proc){delete s.interruptKey;s.turns.at(-1).stopped=true;s.turns.at(-1).stopReason=r.reason==='queue'?'queue':'user';s.proc.stdin.write('stop\n');return}
    if(r.op==='remove'){
     if(!s&&r.ref&&validId(r.ref))s=[...sessions.values()].find(t=>matches(t,r)&&t.host===r.host&&t.root===r.root&&t.agent===r.agent&&t.ref===r.ref);
     if(!s)return send({absent:true});
