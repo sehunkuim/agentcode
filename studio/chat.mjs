@@ -281,7 +281,7 @@ const meta=({id,agent,host,root,account,bot,time,title,nativeTitle,running,optio
 function observation(s){
  const t=s.turns.at(-1);
  const approvals=Object.fromEntries(Object.keys(t?.approvals||{}).map(k=>[k,true]));
- return {session:{id:s.id,running:s.running},turn:{id:t?.id,approvals,stopped:t?.stopped,login:!!t?.login,error:!!t?.error,outcome:t?.outcome}};
+ return {session:{id:s.id,running:s.running,ref:s.ref,nativeTitle:s.nativeTitle},turn:{id:t?.id,approvals,stopped:t?.stopped,login:!!t?.login,error:!!t?.error,outcome:t?.outcome}};
 }
 function broadcast(s){
  let packet,status;
@@ -828,7 +828,7 @@ hub.on('connection',(ws,req)=>{
       if(result.threads&&!r.ref){
        const names=new Map(result.threads.map(t=>[t.id,t.named?t.title:undefined]));
        for(const s of sessions.values())if(matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&names.has(s.ref))
-        s.nativeTitle=names.get(s.ref);
+        s.nativeTitle=names.get(s.ref)||s.nativeTitle;
       }
       send({...result,agent:r.agent,historyRequest:r.historyRequest});
      }

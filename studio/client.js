@@ -3657,7 +3657,7 @@ function leaveSession(){
 	else chatDrafts.delete(selected);
 	draft.value='';clearImages();setContext(null);
 	const session=foregroundSession;
-	if(busy&&session?.id===selected&&!backgroundRuns.has(selected))observeSession(session,chat.url);
+	if(busy&&session?.id===selected&&!backgroundRuns.has(selected))observeSession({...session,firstTurn:conversation.length===1},chat.url);
 	foregroundSession=null;
 }
 function resumeDraft(id){
@@ -3723,7 +3723,13 @@ function observeSession(session,url){
 				}
 				close();
 				const row=store.find(x=>x.id===id);
-				if(row){row.running=false;drawRail();historyDraw?.();$('runningChats')?.refresh?.();}
+				if(row){
+					row.running=false;
+					if(state.ref)row.ref=state.ref;
+					if(state.nativeTitle)row.nativeTitle=state.nativeTitle;
+					if(session.firstTurn&&!t?.login&&!t?.stopped)watchFirstTitle(row,true);
+					drawRail();historyDraw?.();$('runningChats')?.refresh?.();
+				}
 				if(!t?.stopped&&!t?.login)alertSession();
 			},180);
 		};
@@ -4072,6 +4078,33 @@ agent.onchange = () => {
 };
 const remoteThreads=new Map(), loadingThreads=new Map(), unavailableThreads=new Set();
 let historyDraw,openingThread;
+// The CLI can publish a title before or after the first turn completes.
+// Coalesce with /resume and never poll during individual token updates.
+const titleJobs=new Map();
+function watchFirstTitle(s,finished){
+	if(!s?.ref||s.bot||!['codex','claude'].includes(s.agent)||key(s)!==key(active))return;
+	const {id,agent:provider,account}=s,owner=chat,prior=titleJobs.get(id);
+	if(prior&&prior.ref===s.ref&&prior.finished===finished)return;
+	if(prior)clearTimeout(prior.timer);
+	titleJobs.delete(id);
+	if(cliTitle(s))return;
+	const job={ref:s.ref,finished};
+	const delays=finished?[350,3000,9000]:[1800];
+	const source=key(s)+s.agent;
+	function next(){
+		if(!delays.length){titleJobs.delete(id);return;}
+		job.timer=setTimeout(()=>{
+			const row=store.find(item=>item.id===id);
+			if(chat!==owner||!connected||!row||row.ref!==job.ref||cliTitle(row)||
+				(shelf.scope().account||'')!==(account||'')||shelf.scope().bot){
+				titleJobs.delete(id);return;
+			}
+			if(!loadingThreads.has(source))loadRemoteHistory(active,provider);
+			next();
+		},delays.shift());
+	}
+	titleJobs.set(id,job);next();
+}
 function loadRemoteHistory(w=active,only){
 	if(!connected || shelf.scope().bot)return;
 	if(shelf.scope().account && key(w)!==key(active))return;
@@ -4092,7 +4125,7 @@ function cliTitle(s){
 	const result=remoteThreads.get(key(s)+s.agent);
 	if(result&&(s.account||'')===(result.account||'')){
 		const row=result.byRef.get(s.ref);
-		if(row)return row.named===false?'':row.title;
+		if(row?.title&&row.named!==false)return row.title;
 	}
 	return s.nativeTitle||'';
 }
@@ -4701,7 +4734,7 @@ function linkProject(s){
 	if(!s.id)return;
 	const known=store.find(row=>row.id===s.id);
 	if(!s.title&&(known?.title||s.turns?.[0]?.prompt))s={...s,title:known?.title||s.turns[0].prompt.slice(0,120)};
-	if(s.running&&s.nativeTitle&&s.nativeTitle!==known?.nativeTitle){
+	if(s.nativeTitle&&s.nativeTitle!==known?.nativeTitle){
 		const row=remoteThreads.get(key(s)+s.agent)?.byRef.get(s.ref);
 		if(row)Object.assign(row,{title:s.nativeTitle,named:true});
 	}
@@ -5008,6 +5041,8 @@ function changeIdentity(restore=true,accountSwitch=false){
 	selected=restore?localStorage[chatKey()]:null;
 	ref=files=pendingSource=null;
 	if(restore)draftProject='';
+	for(const job of titleJobs.values())clearTimeout(job.timer);
+	titleJobs.clear();
 	store=[];conversation=[];catalog={models:[]};
 	if(foreground()){
 		if(selected)chatSession.chatId=selected;else delete chatSession.chatId;
@@ -5225,6 +5260,8 @@ function connect() {
 			busy = s.running;
 			showRecovery(s);
 			conversation = s.turns;
+			if(conversation.length===1&&!conversation[0].login&&(busy||Date.now()-s.time<60000))
+				watchFirstTitle(s,!busy);
 			if(msg.queue)drawQueue(msg.queue,msg.queuePaused);
 			else if(localQueues.has(selected))drainLocal(busy?null:conversation.at(-1));
 			else clearQueueView();
@@ -5269,11 +5306,11 @@ function connect() {
 		const first=t.id!==prev?.id;
 		paintLatest(t,busy,first,needsApproval||!!t.error);
 		if(!busy)drainLocal(t);
-		// New CLI sessions can receive an automatic title only after the first
-		// reply. Fetch once per thread, never per token or tool notification.
-		if(wasBusy&&!busy&&msg.session.ref&&!msg.session.bot&&conversation.length===1&&
-			['codex','claude'].includes(msg.session.agent)&&!cliTitle(msg.session))
-			loadRemoteHistory(active,msg.session.agent);
+		if(conversation.length===1&&!t.login&&msg.session.ref&&
+			(first||wasBusy!==busy||foregroundSession?.titleRef!==msg.session.ref)){
+			if(foregroundSession)foregroundSession.titleRef=msg.session.ref;
+			watchFirstTitle(msg.session,!busy);
+		}
 		if(first||!busy||wasBusy!==busy)updateControls();
 		else if(quotaChanged){drawQuota();updateMeter();}
 		else if(t.usage?.last?.totalTokens!==prev?.usage?.last?.totalTokens)updateMeter();

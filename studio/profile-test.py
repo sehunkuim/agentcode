@@ -9,7 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from rpc import rpc
-from turn import configure_profile
+from turn import configure_profile, first_session_title
 
 
 def profile(home, agent, host, account):
@@ -138,6 +138,9 @@ with tempfile.TemporaryDirectory() as config, patch.dict(os.environ,CODEX_HOME=c
         dict(method='thread/name/updated',params=dict(threadId='native',threadName='Renamed')),
         dict(method='turn/completed',params=dict(turn=dict(status='completed')))],mode='edit',prompt='test',images=[])
     assert [e['nativeTitle'] for e in events if e.get('nativeTitle')]==['Renamed']
+    _,_,events=simulate([init,dict(id=6,result=dict(thread=dict(id='native'))),
+        dict(method='turn/completed',params=dict(turn=dict(status='completed')))],mode='edit',prompt='test',images=[])
+    assert events[-1]['nativeTitle']=='파이프라인 점검'
     folder=Path(config)/'projects'/re.sub('[^a-zA-Z0-9]', '-', cwd)
     folder.mkdir(parents=True)
     log=folder/(uid+'.jsonl')
@@ -151,7 +154,10 @@ with tempfile.TemporaryDirectory() as config, patch.dict(os.environ,CODEX_HOME=c
         listed=claude_history(dict(query='threads'))['threads']
         read=claude_history(dict(query='read',ref=uid))
         assert listed[0]['title']==expected==read['nativeTitle'] and listed[0]['named']
+        assert first_session_title(dict(agent='claude'),uid)==expected
         assert read['transcript'][0]['prompt']=='First prompt'
+with patch('turn.subprocess.check_output',return_value='ID     SIZE    TITLE\nother  5 MB    Foreign\nmain   1 KB    CLI 제목\n'.encode()):
+    assert first_session_title(dict(agent='agy',cmd=['agy']),'main')=='CLI 제목'
 print('PASS native /resume titles, name events, session index, scoped Claude renames and prompt preservation')
 
 # A Snap alias points at the launcher, not the CLI. Set HOME inside

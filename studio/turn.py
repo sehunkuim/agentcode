@@ -651,6 +651,35 @@ def claude_recent_titles(stream,uid,names):
 			claude_title_record(item,names)
 
 
+def first_session_title(request,uid):
+	"""Read only the new session's CLI title. Never treat a prompt as a title."""
+	if not isinstance(uid,str) or not re.fullmatch(r'[\w-]{1,128}',uid) or request.get('isBot'):
+		return ''
+	try:
+		if request['agent']=='claude':
+			base=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
+			folder=base/re.sub('[^a-zA-Z0-9]','-',str(Path.cwd()))
+			log=folder/(uid+'.jsonl')
+			if folder.is_symlink() or log.is_symlink():return ''
+			entry=claude_title_index(folder).get(uid,{})
+			names=dict(custom=claude_title(entry.get('customTitle')),auto=claude_title(entry.get('aiTitle')))
+			if log.is_file():
+				with log.open('rb') as f:claude_recent_titles(f,uid,names)
+			return names['custom'] or names['auto'] or claude_title(entry.get('summary'))
+		if request['agent']=='agy':
+			exe=request.get('agyPrefix',request['cmd'][0])
+			raw=subprocess.check_output(cli_args(exe,'conversations','list','--limit','20','--sort','age'),
+				stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+			column=None
+			for line in raw.decode(errors='replace').splitlines():
+				if line.startswith('ID ') and 'TITLE' in line:column=line.index('TITLE')
+				elif column and line.split(None,1)[:1]==[uid]:
+					return claude_title(line[column:])
+	except (OSError,ValueError,subprocess.SubprocessError):
+		pass
+	return ''
+
+
 def claude_history(request):
 	from collections import deque
 	import uuid
@@ -1046,7 +1075,9 @@ def agy_acp(child, req, emit, cancel):
 
 	def update(u):
 		kind=u.get('sessionUpdate')
-		if kind in ('agent_message_chunk','user_message_chunk'):
+		if kind=='session_info_update' and not replay and claude_title(u.get('title')):
+			emit(nativeTitle=claude_title(u['title']))
+		elif kind in ('agent_message_chunk','user_message_chunk'):
 			text=(u.get('content') or {}).get('text') or ''
 			if replay:
 				if kind=='user_message_chunk':
@@ -1130,7 +1161,7 @@ def agy_acp(child, req, emit, cancel):
 		for i,(key,value) in enumerate([('mode','accept-edits'),('model',model),('thought_level',effort)],3):
 			if value:
 				call(i,'session/set_config_option',sessionId=sid,configId=key,value=value)
-		emit(data=dict(conversation_id=sid))
+		emit(data=dict(conversation_id=sid),nativeTitle=claude_title(session.get('title')) or None)
 		prompting=True
 		result=call(6,'session/prompt',sessionId=sid,prompt=req['blocks'])
 		if answer:
@@ -1242,8 +1273,16 @@ def main():
 		emit(warning='File comparison unavailable')
 	size=0
 	offsets={}
+	native_id=native_title=None
+	def finish_title():
+		if (not native_title and native_id and not request.get('ref') and not request.get('query')
+				and '--resume' not in args and '--conversation' not in args):
+			name=first_session_title(request,native_id)
+			if name:emit(nativeTitle=name)
 	def report_activity(activity=None, **event):
-		nonlocal size
+		nonlocal size,native_id,native_title
+		if event.get('nativeTitle'):native_title=event['nativeTitle']
+		if event.get('data',{}).get('conversation_id'):native_id=event['data']['conversation_id']
 		if event.get('message'):
 			size+=len(event['message'].encode('utf-16-le'))//2+(2 if size else 0)
 		elif request.get('acp') and event.get('delta'):
@@ -1304,6 +1343,7 @@ def main():
 				tracker.refresh()
 				if tracker.limit:
 					emit(warning='Partial comparison · workspace limit')
+		if not code:finish_title()
 		sys.exit(code)
 	try:
 		child.stdin.write(request['input'].encode('utf8'))
@@ -1366,6 +1406,13 @@ def main():
 							markdown=convert({'result':source.get('data')})
 							block.clear()
 							block.update(type='text',text=markdown)
+				native_id=native_id or data.get('session_id') or data.get('conversation_id') or (data['result'].get('conversation_id') if isinstance(data.get('result'),dict) else None)
+				if data.get('type') in ('system','result','ai-title','custom-title','session_title','conversation_title'):
+					name=claude_title(data.get('customTitle') or data.get('aiTitle') or data.get('session_title')
+						or data.get('conversation_title') or (data.get('title') if data.get('subtype') in ('title','session_title') else None))
+					if name and name!=native_title:
+						native_title=name
+						emit(nativeTitle=name)
 				emit(data=data)
 				if data.get('type') == 'assistant':
 					message=data.get('message') or {}
@@ -1382,6 +1429,7 @@ def main():
 		except ValueError:
 			emit(diagnostic=line.decode(errors='replace')[:2500])
 	code=child.wait()
+	if not code:finish_title()
 	for event in actions.values():
 		if request.get('agent')=='agy' and event['status']=='inProgress':
 			emit(activity={**event,'status':'interrupted' if code else 'unknown'})

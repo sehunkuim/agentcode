@@ -215,6 +215,7 @@ def rpc(child, req, emit, cancel):
 	quota_pending = False
 	quota_timeout = None
 	primary=None
+	native_name=None
 	workers={}
 	history_rows = {}
 	history_cursors = set()
@@ -441,7 +442,8 @@ def rpc(child, req, emit, cancel):
 					(result.get('sandbox') or {}).get('type','dangerFullAccess')!='dangerFullAccess'):
 				emit(warning='CLI policy limits Full Permissions.')
 				mode = 'restricted'
-			emit(data={'type':'thread.started','thread_id':thread},nativeTitle=codex_explicit(result['thread']) or None)
+			native_name=codex_explicit(result['thread'])
+			emit(data={'type':'thread.started','thread_id':thread},nativeTitle=native_name or None)
 			opts=dict(threadId=thread,input=inputs(req['prompt'],req['images']))
 			if mode=='full':
 				opts.update(approvalPolicy='never',sandboxPolicy={'type':'dangerFullAccess'})
@@ -457,7 +459,8 @@ def rpc(child, req, emit, cancel):
 				current=(p or result)['turn']['id']
 				emit(nativeTurn=current)
 		elif method=='thread/name/updated' and primary and target==primary:
-			emit(nativeTitle=codex_title(p.get('threadName') or p.get('name')))
+			native_name=codex_title(p.get('threadName') or p.get('name'))
+			emit(nativeTitle=native_name)
 		elif method == 'item/agentMessage/delta':
 			emit(delta=p.get('delta',''))
 		elif method in ('item/started','item/completed'):
@@ -486,6 +489,9 @@ def rpc(child, req, emit, cancel):
 			turn=p['turn']
 			if turn.get('error'):
 				emit(data={'type':'error','message':turn['error']['message']})
+			if not ref and not native_name and not req.get('isBot') and turn.get('status')=='completed':
+				name=codex_names({primary}).get(primary)
+				if name:emit(nativeTitle=name)
 			return finish(0 if turn.get('status')=='completed' else 1)
 		elif method=='error' and not p.get('willRetry'):
 			emit(data={'type':'error','message':(p.get('error') or {}).get('message','Agent failed')})
