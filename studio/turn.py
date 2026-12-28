@@ -308,6 +308,62 @@ class Changes:
 def cli_args(exe,*args):
 	return [*(exe if isinstance(exe,list) else [exe]),*args]
 
+def claude_model_rows(rows):
+	models,seen=[],set()
+	for row in rows:
+		if not isinstance(row,dict):continue
+		value=row.get('value')
+		if not isinstance(value,str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,112}(?:\[1m\])?',value):continue
+		# Older chat services only accept simple identifiers on the wire.
+		key=value.replace('[1m]',':ctx-1m')
+		if key in seen:continue
+		seen.add(key)
+		resolved=str(row.get('resolvedModel') or '')[:160]
+		name=str(row.get('displayName') or value)[:100]
+		desc=str(row.get('description') or '')[:400]
+		match=re.search(r'\b(opus|sonnet|haiku|fable)[- ](\d+)(?:[-.](\d{1,2})\b)?',resolved+' '+value+' '+desc+' '+name,re.I)
+		label=name
+		if match:
+			family,major,minor=match.groups()
+			version=family.title()+' '+major+('.'+minor if minor else '')
+			label=version if name.lower() in (family.lower(),value.lower(),'claude '+family.lower()) else name
+			if version.lower() not in label.lower():label+=' · '+version
+			if value=='default':label='Default · '+version
+		if value.endswith('[1m]') and '1m' not in label.lower():label+=' · 1M'
+		levels=row.get('supportedEffortLevels')
+		if not isinstance(levels,list):levels=['low','medium','high'] if row.get('supportsEffort') else []
+		efforts=[e for e in levels if isinstance(e,str) and re.fullmatch('[a-z][a-z0-9-]{0,24}',e)]
+		models.append(dict(id='' if value=='default' else key,label=label,efforts=efforts,
+			desc=' · '.join(filter(None,[resolved or value,desc]))))
+	return models
+
+def claude_models(exe):
+	# SDK initialization only. No user turn, hooks, tools, MCP servers, or saved session.
+	packet=dict(type='control_request',request_id='catalog',request=dict(subtype='initialize'))
+	try:
+		cmd=cli_args(exe,'-p','--input-format','stream-json','--output-format','stream-json','--verbose',
+			'--no-session-persistence','--tools','','--strict-mcp-config','--disable-slash-commands',
+			'--settings','{"disableAllHooks":true}')
+		proc=subprocess.run(cmd,input=(json.dumps(packet)+'\n').encode(),stdout=subprocess.PIPE,
+			stderr=subprocess.DEVNULL,timeout=10)
+		for line in proc.stdout.splitlines():
+			try:msg=json.loads(line)
+			except ValueError:continue
+			if not isinstance(msg,dict) or msg.get('type')!='control_response':continue
+			response=msg.get('response') or {}
+			if response.get('request_id')!='catalog':continue
+			rows=(response.get('response') or {}).get('models')
+			if isinstance(rows,list) and rows:
+				models=claude_model_rows(rows)
+				if models:return models
+	except (OSError,ValueError,AttributeError,subprocess.SubprocessError):
+		pass
+	return [dict(id=n,label=n.title(),desc='CLI 모델 정보를 불러오지 못했습니다 · '+n,efforts=[])
+			for n in ('sonnet','opus','haiku','fable')]
+
+def claude_model_arg(value):
+	return value[:-7]+'[1m]' if value.endswith(':ctx-1m') else value
+
 def installed(agent, exe, profile_home=None):
 	home=Path(profile_home) if profile_home else Path.home()
 	def config(file):
@@ -1102,6 +1158,9 @@ def main():
 			emit(loginError='profileUnsupported')
 		sys.exit(1)
 	args=request['cmd']
+	if request.get('agent')=='claude' and '--model' in args:
+		pos=args.index('--model')+1
+		args[pos]=claude_model_arg(args[pos])
 	if request.get('agent')=='agy' and request.get('ref') and request.get('query') in ('files','read'):
 		if not re.fullmatch(r'[\w.:-]{1,128}',request['ref']) or request.get('isBot'):return
 		request.update(acp=True,cmd=[args[0],'acp'],input='')
@@ -1174,7 +1233,7 @@ def main():
 				entry['variants'][level]=name
 			emit(catalog={'models':models,**extras})
 		else:
-			emit(catalog={'models':[dict(id=n,label=n.capitalize(),efforts=['low','medium','high','xhigh','max']) for n in ('sonnet','opus','haiku')],**extras})
+			emit(catalog={'models':claude_models(args[0]),**extras})
 		return
 	try:
 		tracker=None if request.get('login') or request.get('query') else Changes()

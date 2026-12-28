@@ -2031,16 +2031,21 @@ function renderCatalog(c) {
 	drawQuota();
 	commandMenu.refresh();
 	const picker = $('model');
-	picker.replaceChildren(new Option('Default model', ''));
+	picker.replaceChildren();
+	if(!c.models.some(m=>m.id===''))picker.add(new Option('Default model', ''));
 	for (const m of c.models) {
 		const opt = new Option(m.label || m.id, m.id);
 		opt.title = m.desc || m.id;
 		picker.add(opt);
 	}
 	const preferred = settings.model ?? c.model ?? c.models.find((m) => m.selected)?.id ?? '';
-	const model = c.models.find(
+	let model = c.models.find(
 		(m) => m.id === preferred || Object.values(m.variants || {}).includes(preferred),
 	);
+	if(!model&&agent.value==='claude'&&preferred){
+		const family=/^(?:claude-)?(opus|sonnet|fable|haiku)(?:-|:|$)/i.exec(preferred)?.[1];
+		if(family)model=c.models.find(m=>m.id&&m.id.split(':')[0].replace(/^claude-/,'').split('-')[0]===family);
+	}
 	picker.value = model?.id || '';
 	const variantLevel = Object.entries(model?.variants || {}).find(([, id]) => id === preferred)?.[0];
 	fillEfforts(variantLevel ? { ...settings, effort: variantLevel } : settings);
