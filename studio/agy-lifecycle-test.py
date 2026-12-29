@@ -24,6 +24,23 @@ try:
     for line in sys.stdin:
         prompt=json.loads(line)['message']['content']
         send(conversation_id=sid)
+        if prompt=='fast':
+            send(step_update=dict(step_type='agent_response',text_delta='first'))
+            send(step_update=dict(step_type='tool',step_index=10,tool_name='run_command',state='DONE'))
+            send(event='result',result=dict(conversation_id=sid,response='last',status='OK'))
+            continue
+        if prompt=='third':
+            send(step_update=dict(step_type='agent_response',text_delta='one\ntwo\n'))
+            with path.open('a') as log:
+                print(json.dumps(dict(source='USER_EXPLICIT',type='USER_INPUT',content=prompt)),file=log)
+                for text in ('one','two','three'):
+                    print(json.dumps(dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',content=text)),file=log)
+            send(step_update=dict(step_type='tool',step_index=10,tool_name='schedule',state='ACTIVE'))
+            time.sleep(.5)
+            for chunk in ('thr','ee'):
+                send(step_update=dict(step_type='agent_response',text_delta=chunk))
+            send(event='result',result=dict(conversation_id=sid,response='three',status='OK'))
+            continue
         if prompt=='train':
             send(step_update=dict(step_type='tool',step_index=1,tool_name='run_command',state='ACTIVE'))
             child=subprocess.Popen([sys.executable,'-c','import time;from pathlib import Path;time.sleep(4);Path("done").touch()'])
@@ -88,6 +105,14 @@ def run(adapter):
                         print('stop',file=proc.stdin,flush=True)
                 assert not proc.wait(timeout=6) or prompt=='stop'
             assert 'do not forward' not in str(events),[list(e) for e in events if 'do not forward' in str(e)]
+            if prompt in ('third','fast'):
+                steps=[e.get('data',{}).get('step_update',{}) for e in events]
+                text=''.join(s.get('text_delta','') for s in steps)
+                if prompt=='third':
+                    assert text=='one\ntwo\n\nthree',repr(text)
+                    assert any(s.get('from_transcript') for s in steps)
+                else:assert text=='first\n\nlast',repr(text)
+                return
             if prompt in ('timer','stop','final','download','multi'):
                 activity=next(e['activity'] for e in events if 'activity' in e)
                 if prompt=='download':assert activity['type']=='commandExecution'
@@ -115,6 +140,9 @@ def run(adapter):
         print('PASS job completed across turns, scheduled reply shown once')
         ask('download')
         print('PASS background download reply before tool exit, no duplicate deltas')
+        ask('fast')
+        ask('third')
+        print('PASS fast result, three answers with mixed separators and late stream echo')
         ask('multi')
         print('PASS subsequent background answer shown once')
         ask('final')

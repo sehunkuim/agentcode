@@ -3960,6 +3960,24 @@ function agyStep(a){
 	const id=/^agy:(\d{1,9})$/.exec(a?.id);
 	return id?Number(id[1]):undefined;
 }
+// The CLI may stream a single newline between public responses. The
+// transcript joins them with two. Only relax whitespace at known boundaries,
+// never inside a reply (code, tables and indentation must stay intact).
+function agyReplyPrefix(answer,positions,visible){
+	if(answer.startsWith(visible))return true;
+	if(!positions?.length)return false;
+	let start=0,at=0;
+	for(const [,end] of positions){
+		const part=answer.slice(start,end);
+		if(!part||!visible.startsWith(part,at))return part.startsWith(visible.slice(at));
+		at+=part.length;
+		if(at===visible.length)return true;
+		if(visible[at]!=='\n'&&visible[at]!=='\r')return false;
+		while(visible[at]==='\n'||visible[at]==='\r')at++;
+		start=end+2;
+	}
+	return false;
+}
 function positionAgyTools(t,positions){
 	if(!positions?.length)return;
 	for(const a of Object.values(t.activities||{})){
@@ -3970,7 +3988,7 @@ function positionAgyTools(t,positions){
 	}
 	t.replyPositions=positions;
 }
-function recoverAgyReplies(history=false){
+function recoverAgyReplies(history=false,attempt=0){
 	const session=previewSession;
 	if(!session||session.id!==selected||session.agent!=='agy'||!connected)return;
 	if(session.readingReplies){
@@ -4008,6 +4026,7 @@ function recoverAgyReplies(history=false){
 	const targets=(history?owner.slice(-24):owner.slice(-1)).filter(eligible);
 	if(!targets.length)return;
 	session.readingReplies=true;
+	let lookupFailed=false;
 	void (async()=>{
 		const turns=await Promise.all(targets.map(async t=>{
 			const bytes=new TextEncoder().encode(t.prompt.trim().replaceAll('\r\n','\n'));
@@ -4029,8 +4048,8 @@ function recoverAgyReplies(history=false){
 			if(!t||typeof answer!=='string'||!answer.trim())continue;
 			const visible=visibleAnswer(t).trim();
 			// Never replace a different or newer streamed answer with a log snapshot.
-			if(!answer.startsWith(visible)||answer===visible&&t.replyPositions)continue;
 			const positions=value.positions?.[i];
+			if(!agyReplyPrefix(answer,positions,visible)||answer===visible&&t.replyPositions)continue;
 			if(answer===visible&&!positions?.length)continue;
 			t.answer=answer;t.partial='';t.recoveredReply=answer;t.fromTranscript=true;
 			positionAgyTools(t,positions);
@@ -4042,11 +4061,17 @@ function recoverAgyReplies(history=false){
 		}
 		syncRunStatus();
 		if(changed)scrollEnd();
-	})().catch(()=>{}).finally(()=>{
+	})().catch(()=>{lookupFailed=true;}).finally(()=>{
 		session.readingReplies=false;
 		if(session.reloadReplies&&previewSession===session){
 			session.reloadReplies=false;
 			recoverAgyReplies(true);
+		}else if(lookupFailed&&history&&current()&&attempt<2){
+			// A settled turn has no live poll. Retry only the read, never the prompt.
+			session.replyTimer=setTimeout(()=>{
+				session.replyTimer=null;
+				if(current())recoverAgyReplies(true,attempt+1);
+			},attempt?4000:1000);
 		}else retry();
 	});
 }
@@ -5660,7 +5685,7 @@ function connect() {
 		if(!msg.session.running)$('runningChats')?.refresh?.();
 		const t = msg.turn,
 			prev = conversation.at(-1);
-		if(prev?.id===t.id&&prev.recoveredReply&&prev.recoveredReply.startsWith(visibleAnswer(t).trim())){
+		if(prev?.id===t.id&&prev.recoveredReply&&agyReplyPrefix(prev.recoveredReply,prev.replyPositions,visibleAnswer(t).trim())){
 			t.answer=prev.recoveredReply;t.partial='';t.recoveredReply=prev.recoveredReply;t.fromTranscript=true;
 		}
 		rememberPositions(t,prev);
@@ -5680,7 +5705,7 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
-		if(msg.session.agent==='agy'&&(busy||!visibleAnswer(t).trim()||t.stopped||t.replyPositions))recoverAgyReplies(!busy);
+		if(msg.session.agent==='agy')recoverAgyReplies(!busy);
 		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
 		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {

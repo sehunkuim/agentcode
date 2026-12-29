@@ -975,7 +975,25 @@ def agy_transcript(sid):
 	return root
 
 
-def agy_wait_text(sid, prompt, started, previous=None):
+def agy_unseen(parts,shown):
+	# Match each complete public response, preserving all whitespace within
+	# it. Stream framing can use one newline where the transcript uses two.
+	at=0
+	for i,part in enumerate(parts):
+		if i:
+			if at==len(shown):return '\n\n'+'\n\n'.join(parts[i:])
+			if shown[at] not in '\r\n':return ''
+			start=at
+			while at<len(shown) and shown[at] in '\r\n':at+=1
+			if at==len(shown):return '\n'*max(0,2-(at-start))+'\n\n'.join(parts[i:])
+		if not shown.startswith(part,at):
+			if part.startswith(shown[at:]):return '\n\n'.join(parts[i:])[len(shown)-at:]
+			return ''
+		at+=len(part)
+	return ''
+
+
+def agy_wait_text(sid, prompt, started, previous=None, shown=''):
 	# Background commands and timers can hold stdout open long after a public
 	# answer was committed. Return only this exact request's completed text.
 	try:
@@ -995,7 +1013,7 @@ def agy_wait_text(sid, prompt, started, previous=None):
 				text=str(row.get('content',''))
 				match=re.search(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>',text,re.S)
 				if not prompt or (match[1] if match else text).strip().replace('\r\n','\n')!=prompt.strip().replace('\r\n','\n'):return ''
-				return '\n\n'.join(reversed(answer))
+				return agy_unseen(list(reversed(answer)),shown)
 			if row.get('source')!='MODEL' or kind!='PLANNER_RESPONSE' or row.get('status')!='DONE':continue
 			if not row.get('tool_calls') and isinstance(row.get('content'),str):
 				text=row['content'].strip()
@@ -1072,7 +1090,8 @@ def agy_serve(req,peer):
 			cli.stdin.flush()
 			waiting=False
 			next_check=0
-			preview=sent=''
+			shown=pending=''
+			after_tool=False
 			buffer.clear()
 			ran=False
 			finished=False
@@ -1093,14 +1112,12 @@ def agy_serve(req,peer):
 							st=path.stat()
 							stamp=(st.st_size,st.st_mtime_ns)
 						except OSError:pass
-					text=agy_wait_text(sid,prompt,started,previous) if stamp and stamp!=previous else ''
+					extra=agy_wait_text(sid,prompt,started,previous,shown) if stamp and stamp!=previous else ''
 					previous=stamp or previous
-					# A background completion can start another group of tools
-					# and a second answer under the same user request.
-					shown=preview if len(preview)>len(sent) else sent
-					if text and text.startswith(shown.rstrip()) and len(text)>len(shown):
-						extra=text[len(shown):] if text.startswith(shown) else text[len(shown.rstrip()):]
-						preview=shown+extra
+					if extra:
+						shown+=extra
+						pending+=extra
+						after_tool=False
 						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
 							step_type='agent_response',text_delta=extra,from_transcript=True))).encode()+b'\n')
 					next_check=time.monotonic()+(2 if time.time()-started<30 else 10)
@@ -1126,28 +1143,45 @@ def agy_serve(req,peer):
 					if not isinstance(step,dict):step={}
 					if step.get('step_type')=='tool':
 						name=step.get('tool_name')
+						after_tool=True
 						if not waiting or next_check>time.monotonic()+2:
 							waiting=True
 							next_check=time.monotonic()+(0 if name=='schedule' else 2)
 						if name=='run_command':
 							ran=True
 					elif step.get('step_type')=='agent_response' and step.get('text_delta'):
-						# Clip only the prefix already displayed during the wait.
+						# A late stream echo may be split into tokens. Consume only
+						# bytes which were already delivered from the transcript.
 						delta=step['text_delta']
-						if preview and len(sent)<len(preview) and preview.startswith(sent):
-							match=preview[len(sent):]
-							if match.startswith(delta) or delta.startswith(match):
-								step['text_delta']=delta[len(match):]
-								raw=json.dumps(data).encode()
-						sent+=delta
-					# Some versions put the final answer only in result.
-					# The legacy bridge otherwise drops it once a preview exists.
+						if pending:
+							if pending.startswith(delta):
+								pending=pending[len(delta):]
+								continue
+							if pending.startswith('\n') and pending.lstrip('\n'):
+								match=pending.lstrip('\n')
+								if match.startswith(delta.lstrip('\n')) or delta.lstrip('\n').startswith(match):
+									pending=match
+									delta=delta.lstrip('\n')
+							if pending.startswith(delta):
+								pending=pending[len(delta):]
+								continue
+							if delta.startswith(pending):delta=delta[len(pending):]
+							pending=''
+							step['text_delta']=delta
+							raw=json.dumps(data).encode()
+						shown+=delta
+						after_tool=False
+					# A fast result can beat the next transcript poll. Keep
+					# the final text without echoing a completed preview.
 					final=result.get('response')
-					if (data.get('event')=='result' and preview and isinstance(final,str)
-							and preview.startswith(sent.strip()) and final.strip() and not preview.endswith(final.strip())):
-						extra=final[len(preview):] if final.startswith(preview) else '\n\n'+final
-						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
-							step_type='agent_response',text_delta=extra))).encode()+b'\n')
+					if data.get('event')=='result' and shown and isinstance(final,str) and final.strip():
+						extra=''
+						if final.startswith(shown):extra=final[len(shown):]
+						elif (after_tool or pending) and not shown.rstrip().endswith(final.strip()) and not shown.startswith(final.strip()):
+							extra='\n\n'+final
+						if extra:
+							peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
+								step_type='agent_response',text_delta=extra))).encode()+b'\n')
 					peer.sendall(raw+b'\n')
 					if data.get('event')=='result':
 						finished=True
