@@ -3004,9 +3004,13 @@ function replaceMath(root, formulas) {
 function protectMath(text, formulas) {
 	// Preserve code and escaped dollar signs before Markdown consumes backslashes.
 	return text.replace(
-		/(^[ \t]{0,3}(?:\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$|(?![\s\S])))|(\x60+[^\n\x60]*\x60+|\\\$)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)|(?<![\w$])\$(?![\s$])((?:\\.|[^\n$\\])+?)(?<!\s)\$(?![\w$])/gm,
-		(all, fence, code, block, square, round, inline) => {
+		/(^[ \t]{0,3}(?:\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$|(?![\s\S])))|(\x60+[^\n\x60]*\x60+|\\\$)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)|(?<![\w$])\$(?![\s$])((?:\\.|[^\n$\\])+?)(?<!\s)\$(?![\w$])|(?<=[\x60)\]}])\*\*([가-힣])/gm,
+		(all, fence, code, block, square, round, inline, suffix) => {
 			if (code) return all;
+			// In **(formula)**이 or **`code`**는, CommonMark treats the closing
+			// stars as literal punctuation. An entity keeps the Korean suffix
+			// intact in the rendered text without inserting a copyable space.
+			if (suffix) return '**&#' + suffix.charCodeAt(0) + ';';
 			if (fence && !/^\s*(?:\x60{3,}|~{3,})(math|latex|tex)\s*\n/i.test(fence)) return all;
 			const source = (
 				fence ? fence.split('\n').slice(1, -1).join('\n') : (block ?? square ?? round ?? inline)
