@@ -1093,14 +1093,17 @@ def agy_serve(req,peer):
 							st=path.stat()
 							stamp=(st.st_size,st.st_mtime_ns)
 						except OSError:pass
-					text=agy_wait_text(sid,prompt,started,previous) if stamp and stamp!=previous and not sent and not preview else ''
+					text=agy_wait_text(sid,prompt,started,previous) if stamp and stamp!=previous else ''
 					previous=stamp or previous
-					if text and not preview and not sent:
-						preview=text
+					# A background completion can start another group of tools
+					# and a second answer under the same user request.
+					shown=preview if len(preview)>len(sent) else sent
+					if text and text.startswith(shown.rstrip()) and len(text)>len(shown):
+						extra=text[len(shown):] if text.startswith(shown) else text[len(shown.rstrip()):]
+						preview=shown+extra
 						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
-							step_type='agent_response',text_delta=text,from_transcript=True))).encode()+b'\n')
-					if preview or sent:waiting=False
-					else:next_check=time.monotonic()+(2 if time.time()-started<30 else 10)
+							step_type='agent_response',text_delta=extra,from_transcript=True))).encode()+b'\n')
+					next_check=time.monotonic()+(2 if time.time()-started<30 else 10)
 				if cli.stderr in ready:
 					chunk=os.read(cli.stderr.fileno(),16384)
 					if not chunk:outputs.remove(cli.stderr)
@@ -1123,7 +1126,7 @@ def agy_serve(req,peer):
 					if not isinstance(step,dict):step={}
 					if step.get('step_type')=='tool':
 						name=step.get('tool_name')
-						if not waiting and not preview and not sent:
+						if not waiting or next_check>time.monotonic()+2:
 							waiting=True
 							next_check=time.monotonic()+(0 if name=='schedule' else 2)
 						if name=='run_command':
@@ -1141,7 +1144,7 @@ def agy_serve(req,peer):
 					# The legacy bridge otherwise drops it once a preview exists.
 					final=result.get('response')
 					if (data.get('event')=='result' and preview and isinstance(final,str)
-							and (not sent or sent.strip()==preview) and final.strip() not in ('',preview)):
+							and preview.startswith(sent.strip()) and final.strip() and not preview.endswith(final.strip())):
 						extra=final[len(preview):] if final.startswith(preview) else '\n\n'+final
 						peer.sendall(json.dumps(dict(event='step_update',step_update=dict(
 							step_type='agent_response',text_delta=extra))).encode()+b'\n')

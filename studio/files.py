@@ -159,6 +159,62 @@ def explorer_trash(root, path, request):
     return dict(receipt=receipt,location=str(store))
 
 
+# Only inspect the requested session's own CLI child. Cache its identity so
+# unchanged transcripts cost a pair of small stat reads, not a process scan.
+_agy_jobs={}
+
+
+def agy_identity(pid):
+    proc=Path('/proc',str(pid))
+    if proc.stat().st_uid!=os.getuid():return
+    fields=(proc/'stat').read_bytes().rsplit(b') ',1)[1].split()
+    if fields[0] not in (b'Z',b'X',b'T',b't'):
+        return int(fields[1]),fields[19]
+
+
+def agy_find_job(ref,command):
+    import shlex
+    try:args=shlex.split(command)
+    except ValueError:return
+    while args and re.match(r'^[a-zA-Z_]\w*=',args[0]):args.pop(0)
+    if not args:return
+    def argv(proc):
+        with (proc/'cmdline').open('rb') as f:
+            return f.read(32768).decode(errors='replace').rstrip('\0').split('\0')
+    if not Path('/proc').is_dir():return
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit():continue
+        try:
+            if proc.stat().st_uid!=os.getuid() or (proc/'comm').read_text().strip() not in ('agy','antigravity-cli'):continue
+            cli=argv(proc)
+            if '--conversation' not in cli or cli[cli.index('--conversation')+1]!=ref:continue
+        except (OSError,IndexError,ValueError):continue
+        for listing in (proc/'task').glob('*/children'):
+            try:children=listing.read_text().split()
+            except OSError:continue
+            for pid in children:
+                try:
+                    identity=agy_identity(pid)
+                    if not identity or identity[0]!=int(proc.name):continue
+                    actual=argv(Path('/proc',pid))
+                    # A shebang prepends its interpreter (e.g. Python + torchrun).
+                    if actual==args or (os.path.isabs(args[0]) and actual[1:]==args):
+                        return int(pid),identity
+                except (OSError,IndexError,ValueError):continue
+
+
+def agy_probe(path,step,job):
+    info=dict(step=step)
+    try:
+        if job and agy_identity(job[0])==job[1]:info['pid']=job[0]
+        tasks=path.parent.parent/'tasks'
+        log=tasks/('task-%d.log'%step)
+        if not tasks.is_symlink() and not log.is_symlink() and log.is_file():
+            info['logAge']=max(0,int(time.time()-log.stat().st_mtime))
+    except (OSError,IndexError,ValueError):pass
+    return info
+
+
 def agy_replies(r):
     """Recover public replies only. Never send native logs or tool payloads to the renderer."""
     from datetime import datetime
@@ -182,10 +238,20 @@ def agy_replies(r):
     with path.open('rb') as f:
         stat=os.fstat(f.fileno())
         stamp=str(stat.st_mtime_ns)+'-'+str(stat.st_size)
-        if r.get('stamp')==stamp:return dict(stamp=stamp)
+        step=r.get('liveStep')
+        active=sys.platform.startswith('linux') and type(step) is int and 0<=step<10**9
+        latest=requests[-1] if isinstance(requests[-1],dict) else {}
+        key=(path,stamp,step,str(latest.get('hash'))[:64],str(latest.get('time'))[:20]) if active else None
+        same=r.get('stamp')==stamp
+        if same and not active:return dict(stamp=stamp)
+        if same and key in _agy_jobs:
+            job,at=_agy_jobs[key]
+            live=agy_probe(path,step,job)
+            if live.get('pid') or time.monotonic()-at<60:return dict(stamp=stamp,live=live)
+        command=None
         f.seek(max(0,stat.st_size-2097152))
         if f.tell():f.readline()
-        target=None
+        target=target_index=None
         for line in f:
             try:row=json.loads(line)
             except ValueError:
@@ -208,12 +274,36 @@ def agy_replies(r):
                     if i not in rows or distance<rows[i][0]:
                         rows[i]=(distance,[])
                         target=rows[i][1]
+                        target_index=i
                 continue
+            if (active and target is not None and target_index==len(requests)-1
+                    and row.get('step_index')==step and row.get('status')=='RUNNING' and row.get('type')=='GENERIC'):
+                content=str(row.get('content',''))[:16384]
+                if ref+'/task-'+str(step)+'\n' in content:
+                    prefix='Task Description: '
+                    command=next((line[len(prefix):] for line in content.splitlines() if line.startswith(prefix)),None)
             if (target is not None and row.get('source')=='MODEL' and row.get('type')=='PLANNER_RESPONSE'
                 and row.get('status')=='DONE' and not row.get('tool_calls') and isinstance(row.get('content'),str)):
                 text=row['content'].strip()
-                if text and (not target or text!=target[-1]):target.append(text)
-    return dict(stamp=stamp,replies={str(i):'\n\n'.join(lines)[:120000] for i,(_,lines) in rows.items() if lines})
+                if text and (not target or text!=target[-1][1]):target.append((row.get('step_index'),text))
+    result=dict(stamp=stamp)
+    if active:
+        job=agy_find_job(ref,command) if command else None
+        if len(_agy_jobs)>=32:_agy_jobs.pop(next(iter(_agy_jobs)))
+        _agy_jobs[key]=(job,time.monotonic())
+        result['live']=agy_probe(path,step,job)
+    if same:return result
+    replies,positions={},{}
+    for i,(_,lines) in rows.items():
+        if not lines:continue
+        replies[str(i)]='\n\n'.join(text for _,text in lines)[:120000]
+        # The renderer indexes strings in UTF-16 code units.
+        end=0
+        for index,text in lines:
+            end+=len(text.encode('utf-16-le',errors='surrogatepass'))//2
+            if type(index) is int:positions.setdefault(str(i),[]).append([index,end])
+            end+=2
+    return dict(result,replies=replies,positions=positions)
 
 
 def dispatch(r):

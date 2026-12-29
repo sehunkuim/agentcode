@@ -1985,6 +1985,22 @@ const runInspect=button(runStatus,'상세 보기',()=>{
 	row.scrollIntoView({block:'center',behavior:'instant'});
 },'실행 중인 명령과 출력 보기');
 let runTimer,runTurn,runAction,runStart,lastProgress,runSignal,runSession,runWake;
+function liveActivity(t,rows=Object.values(t?.activities||{})){
+	return rows.findLast(a=>['started','inProgress','in_progress','running','pending'].includes(a.status)&&a.type!=='subagent');
+}
+let runCheck,runIcon;
+function showRunCheck(verified,title=''){
+	runStatus.classList.toggle('verified',verified);
+	if(runLabel.title!==title)runLabel.title=title;
+	if(runIcon&&(!verified||!runIcon.isConnected||runIcon.closest('[data-action]')?.dataset.action!==runAction)){
+		runIcon.classList.remove('verified');
+		runIcon.removeAttribute('title');
+		runIcon=null;
+	}
+	if(!verified||runIcon)return;
+	runIcon=$('turn-'+runTurn)?.querySelector('[data-action="'+CSS.escape(runAction)+'"] .eventLive');
+	if(runIcon){runIcon.classList.add('verified');runIcon.title=title;}
+}
 function tickRunStatus(){
 	if(runStatus.hidden||document.hidden||$('agents').hidden||!foreground())return;
 	const now=Date.now(),seconds=Math.max(0,Math.floor((now-runStart)/1000));
@@ -1993,9 +2009,19 @@ function tickRunStatus(){
 	if(runClock.textContent!==elapsed)runClock.textContent=elapsed;
 	const idle=Math.max(0,Math.floor((now-lastProgress)/1000));
 	const remaining=runWake?Math.ceil((runWake-now)/1000):0;
-	const hint=runWake?(remaining>0?'약 '+mmss(remaining)+' 남음':'재개 응답 대기'):
+	const job=runCheck?.job;
+	const age=job?Math.max(0,Math.floor((now-job.checked)/1000)):Infinity;
+	const verified=!!job?.pid&&age<30;
+	if(runCheck){
+		const state=verified?'서버 실행 중':job||idle>=30?'실행 미확인':'실행 확인 중';
+		const label=(runCheck.answered?'답변 도착 · ':'')+state;
+		if(runLabel.textContent!==label)runLabel.textContent=label;
+		showRunCheck(verified,verified?'서버 프로세스 확인 · PID '+job.pid:'CLI가 실행을 보고했지만 서버 프로세스는 확인되지 않았습니다.');
+	}
+	const log=age<30&&Number.isFinite(job.logAge);
+	const hint=log?'로그 '+mmss(job.logAge+age)+' 전':verified?'PID '+job.pid:runWake?(remaining>0?'약 '+mmss(remaining)+' 남음':'재개 응답 대기'):
 		idle>=30&&!runStatus.classList.contains('needsInput')?'새 활동 없음 '+mmss(idle):'';
-	const title=runWake?'CLI가 요청한 예약 시간 기준입니다. 실제 재개 시간은 달라질 수 있습니다.':'CLI에서 새 활동이 도착하지 않은 시간입니다. 명령은 계속 실행 중일 수 있습니다.';
+	const title=log?'서버에서 이 작업의 로그가 마지막으로 변경된 시간입니다.':verified?'서버에서 확인한 프로세스 번호입니다.':runWake?'CLI가 요청한 예약 시간 기준입니다. 실제 재개 시간은 달라질 수 있습니다.':'CLI에서 새 활동이 도착하지 않은 시간입니다. 명령은 계속 실행 중일 수 있습니다.';
 	if(runQuiet.title!==title)runQuiet.title=title;
 	if(runQuiet.textContent!==hint)runQuiet.textContent=hint;
 }
@@ -2004,11 +2030,12 @@ function syncRunStatus(){
 	if(!busy||!t||t.login||loadingChat||t.finishedAt){
 		clearInterval(runTimer);
 		runTimer=runSession=runTurn=runSignal=undefined;
+		runCheck=null;showRunCheck(false);
 		runStatus.hidden=true;
 		return;
 	}
 	const rows=Object.values(t.activities||{});
-	const live=rows.findLast(a=>['started','inProgress','in_progress','running','pending'].includes(a.status)&&a.type!=='subagent');
+	const live=liveActivity(t,rows);
 	const command=live?.command||'';
 	const now=Date.now(),tail=rows.at(-1);
 	// Older chat services lack progressAt. Ignore duplicate snapshots on reconnect.
@@ -2030,8 +2057,16 @@ function syncRunStatus(){
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
 		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'응답 대기 중';
-	if(runLabel.textContent!==label)runLabel.textContent=label;
 	runAction=live&&String(live.id);
+	const step=live?.type==='commandExecution'&&previewSession?.agent==='agy'&&previewSession.id===selected?agyStep(live):undefined;
+	if(step!=null&&!approval&&!recovering&&!sleep&&!wait){
+		const job=previewSession.job;
+		runCheck={job:job?.turn===t.id&&job.step===step?job:null,answered:!!visibleAnswer(t).trim()};
+	}else{
+		runCheck=null;
+		showRunCheck(false);
+		if(runLabel.textContent!==label)runLabel.textContent=label;
+	}
 	const hideDetails=!live||recovering||approval;
 	if(runInspect.hidden!==hideDetails)runInspect.hidden=hideDetails;
 	runStatus.classList.toggle('needsInput',!!(approval||recovering));
@@ -3919,18 +3954,36 @@ function applyRecordedEdits(turn,session){
 	}
 	return changed;
 }
-// A pre-upgrade bridge or an interrupted SSH turn can have activity but no
-// text. Match the provider's public reply by scoped session, prompt and time.
-// Only visible, unanswered live turns get retries. Never resubmit a prompt.
+// An older bridge may stop forwarding text after the first reply, even
+// though the same user request has started another background command.
+function agyStep(a){
+	const id=/^agy:(\d{1,9})$/.exec(a?.id);
+	return id?Number(id[1]):undefined;
+}
+function positionAgyTools(t,positions){
+	if(!positions?.length)return;
+	for(const a of Object.values(t.activities||{})){
+		const step=agyStep(a);
+		if(step==null)continue;
+		const previous=positions.findLast(([index])=>index<step);
+		a.textOffset=previous?Math.min(t.answer.length,previous[1]):0;
+	}
+	t.replyPositions=positions;
+}
 function recoverAgyReplies(history=false){
 	const session=previewSession;
-	if(!session||session.id!==selected||session.agent!=='agy'||!connected||session.readingReplies)return;
+	if(!session||session.id!==selected||session.agent!=='agy'||!connected)return;
+	if(session.readingReplies){
+		if(history)session.reloadReplies=true;
+		return;
+	}
 	const owner=conversation,scope={host:active.host,root:active.root,account:foregroundSession?.account};
 	const current=()=>previewSession===session&&selected===session.id&&owner===conversation&&
 		connected&&scope.host===active.host&&scope.root===active.root&&scope.account===foregroundSession?.account;
-	const missing=t=>t&&!t.login&&t.time&&t.prompt&&!t.answer?.trim()&&!t.partial?.trim();
+	const eligible=t=>t&&!t.login&&t.time&&t.prompt&&(!visibleAnswer(t).trim()||
+		Object.values(t.activities||{}).some(a=>agyStep(a)!=null));
 	const retry=()=>{
-		if(!current()||!busy||!missing(owner.at(-1))||session.replyTimer)return;
+		if(!current()||!busy||!eligible(owner.at(-1))||session.replyTimer)return;
 		session.replyTimer=setTimeout(()=>{
 			session.replyTimer=null;
 			if(!current())return;
@@ -3938,15 +3991,21 @@ function recoverAgyReplies(history=false){
 			recoverAgyReplies();
 		},12000);
 	};
+	const last=owner.at(-1);
+	const activeJob=busy&&liveActivity(last);
+	const liveStep=activeJob?.type==='commandExecution'?agyStep(activeJob):undefined;
 	if(history){clearTimeout(session.replyTimer);session.replyTimer=null;}
-	else if(session.replyTimer||!missing(owner.at(-1)))return;
-	const latest=owner.at(-1)?.id;
-	if(!history&&busy&&session.checkedTurn!==latest){
-		session.checkedTurn=latest;
+	else if(!eligible(last))return;
+	else if(liveStep!=null&&session.checkedStep==null){
+		clearTimeout(session.replyTimer);session.replyTimer=null;
+	}else if(session.replyTimer)return;
+	else if(busy&&session.checkedTurn!==last?.id){
+		session.checkedTurn=last?.id;
 		retry();return;
 	}
-	session.checkedTurn=latest;
-	const targets=(history?owner.slice(-24):owner.slice(-1)).filter(missing);
+	session.checkedTurn=last?.id;
+	session.checkedStep=liveStep;
+	const targets=(history?owner.slice(-24):owner.slice(-1)).filter(eligible);
 	if(!targets.length)return;
 	session.readingReplies=true;
 	void (async()=>{
@@ -3956,23 +4015,40 @@ function recoverAgyReplies(history=false){
 			return {time:t.time,hash:Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')};
 		}));
 		if(!current())return;
-		const key=targets.map(t=>t.id).join('/');
-		const stamp=key===session.replyKey?session.replyStamp:undefined;
-		const {value}=await api('agyReplies',{...scope,ref:session.ref,turns,stamp},hostUpgrade||'',AbortSignal.timeout(10000));
+		const key=JSON.stringify([liveStep,...turns]);
+		const stamp=!history&&key===session.replyKey?session.replyStamp:undefined;
+		const {value}=await api('agyReplies',{...scope,ref:session.ref,turns,stamp,liveStep},hostUpgrade||'',AbortSignal.timeout(10000));
 		if(!current()||!value)return;
 		session.replyKey=key;session.replyStamp=value.stamp;
+		if(liveStep!=null&&liveStep===value.live?.step&&owner.at(-1)?.id===last.id)
+			session.job={...value.live,turn:last.id,checked:Date.now()};
+		let changed=false;
 		for(const [i,answer] of Object.entries(value.replies||{})){
 			const target=targets[i];
 			const t=target&&owner.find(row=>row.id===target.id&&row.time===target.time&&row.prompt===target.prompt);
-			if(!missing(t)||typeof answer!=='string'||!answer.trim())continue;
-			t.answer=answer;t.recoveredReply=answer;t.fromTranscript=true;
+			if(!t||typeof answer!=='string'||!answer.trim())continue;
+			const visible=visibleAnswer(t).trim();
+			// Never replace a different or newer streamed answer with a log snapshot.
+			if(!answer.startsWith(visible)||answer===visible&&t.replyPositions)continue;
+			const positions=value.positions?.[i];
+			if(answer===visible&&!positions?.length)continue;
+			t.answer=answer;t.partial='';t.recoveredReply=answer;t.fromTranscript=true;
+			positionAgyTools(t,positions);
 			if(!$('turn-'+t.id))continue;
 			const restore=readingAnchor(t.id);
 			renderTurn(t,busy&&t===owner.at(-1));
 			restore?.();
+			changed=true;
 		}
-		if(value.replies&&Object.keys(value.replies).length){syncRunStatus();scrollEnd();}
-	})().catch(()=>{}).finally(()=>{session.readingReplies=false;retry();});
+		syncRunStatus();
+		if(changed)scrollEnd();
+	})().catch(()=>{}).finally(()=>{
+		session.readingReplies=false;
+		if(session.reloadReplies&&previewSession===session){
+			session.reloadReplies=false;
+			recoverAgyReplies(true);
+		}else retry();
+	});
 }
 
 function recoverEdits(label){
@@ -5588,6 +5664,7 @@ function connect() {
 			t.answer=prev.recoveredReply;t.partial='';t.recoveredReply=prev.recoveredReply;t.fromTranscript=true;
 		}
 		rememberPositions(t,prev);
+		if(t.recoveredReply)positionAgyTools(t,prev.replyPositions);
 		if(previewSession?.id===selected)applyRecordedEdits(t,previewSession);
 		const wasBusy=busy;
 		busy = msg.session.running;
@@ -5603,7 +5680,7 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
-		if(msg.session.agent==='agy'&&!t.answer&&!t.partial)recoverAgyReplies(!busy);
+		if(msg.session.agent==='agy'&&(busy||!visibleAnswer(t).trim()||t.stopped||t.replyPositions))recoverAgyReplies(!busy);
 		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
 		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {

@@ -29,7 +29,7 @@ try:
             child=subprocess.Popen([sys.executable,'-c','import time;from pathlib import Path;time.sleep(4);Path("done").touch()'])
             send(step_update=dict(step_type='tool',step_index=1,tool_name='run_command',state='DONE',
                                   tool_info=dict(output='Running in background')))
-        if prompt in ('timer','stop','final','download'):
+        if prompt in ('timer','stop','final','download','multi'):
             tool='run_command' if prompt=='download' else 'schedule'
             with path.open('a') as log:
                 for row in [dict(source='USER_EXPLICIT',type='USER_INPUT',content='<USER_REQUEST>\n'+prompt+'\n</USER_REQUEST>\n<ADDITIONAL_METADATA>demo</ADDITIONAL_METADATA>'),
@@ -38,6 +38,15 @@ try:
                     print(json.dumps(row),file=log)
             send(step_update=dict(step_type='tool',step_index=2,tool_name=tool,state='ACTIVE',
                                   tool_info=dict(parameters=dict(DurationSeconds='240',Prompt='do not forward'))))
+            if prompt=='multi':
+                time.sleep(.4)
+                send(step_update=dict(step_type='tool',step_index=3,tool_name='run_command',state='ACTIVE'))
+                with path.open('a') as log:
+                    print(json.dumps(dict(type='SYSTEM_MESSAGE',source='SYSTEM')),file=log)
+                    print(json.dumps(dict(source='MODEL',type='PLANNER_RESPONSE',status='DONE',content='another reply')),file=log)
+                time.sleep(2.4)
+                send(event='result',result=dict(conversation_id=sid,response='another reply',status='OK'))
+                continue
             time.sleep(3)
             for delta in (() if prompt=='final' else ('sample ','reply',' extra')):
                 send(step_update=dict(step_type='agent_response',text_delta=delta))
@@ -79,12 +88,12 @@ def run(adapter):
                         print('stop',file=proc.stdin,flush=True)
                 assert not proc.wait(timeout=6) or prompt=='stop'
             assert 'do not forward' not in str(events),[list(e) for e in events if 'do not forward' in str(e)]
-            if prompt in ('timer','stop','final','download'):
+            if prompt in ('timer','stop','final','download','multi'):
                 activity=next(e['activity'] for e in events if 'activity' in e)
                 if prompt=='download':assert activity['type']=='commandExecution'
                 else:assert activity['durationSeconds']==240
                 text=''.join(e.get('data',{}).get('step_update',{}).get('text_delta','') for e in events)
-                assert text==('sample reply' if prompt=='stop' else 'sample reply extra'),repr(text)
+                assert text==('sample reply\n\nanother reply' if prompt=='multi' else 'sample reply' if prompt=='stop' else 'sample reply extra'),repr(text)
                 return
             pid=next(int(e['data']['result']['response']) for e in events if e.get('data',{}).get('event')=='result')
             return pid,any(e.get('background') for e in events)
@@ -106,6 +115,8 @@ def run(adapter):
         print('PASS job completed across turns, scheduled reply shown once')
         ask('download')
         print('PASS background download reply before tool exit, no duplicate deltas')
+        ask('multi')
+        print('PASS subsequent background answer shown once')
         ask('final')
         ask('stop')
         print('PASS stop retains reply before timer expires')
@@ -115,5 +126,47 @@ def run(adapter):
         assert not Path('/proc',str(pid)).exists()
         print('PASS idle CLI released')
 
+def probe(worker):
+    """Exercise same-conversation process matching and unchanged-log expiry."""
+    from datetime import datetime, timezone
+    import hashlib
+    with tempfile.TemporaryDirectory() as folder:
+        root=Path(folder)
+        (root/'files.py').write_text(worker)
+        sid=str(uuid4())
+        path=root/'.gemini'/'antigravity-cli'/'brain'/sid/'.system_generated'/'logs'/'transcript.jsonl'
+        path.parent.mkdir(parents=True)
+        now=datetime.now(timezone.utc)
+        prompt='run the job'
+        records=[dict(source='USER_EXPLICIT',type='USER_INPUT',content=prompt,created_at=now.isoformat())]
+        for step,duration in [(4,20),(5,21)]:
+            records.append(dict(type='GENERIC',step_index=step,status='RUNNING',
+                content=f'background task id: {sid}/task-{step}\nTask Description: OMP_NUM_THREADS=4 /bin/sleep {duration}'))
+        path.write_text(''.join(json.dumps(row)+'\n' for row in records))
+        (root/'agy').symlink_to(sys.executable)
+        # The CLI owns a real disposable child. No provider or credentials.
+        script="import subprocess;p=subprocess.Popen(['/bin/sleep','20']);print(p.pid,flush=True);input();p.terminate();p.wait();print('done',flush=True)"
+        opts=dict(text=True,cwd=folder,env={**os.environ,'HOME':folder},stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        with subprocess.Popen([str(root/'agy'),'-c',script,'--conversation',sid],**opts) as cli, \
+             subprocess.Popen([sys.executable,'-I','-u','files.py'],**opts) as files:
+            pid=int(cli.stdout.readline())
+            req=dict(op='agyReplies',ref=sid,turns=[dict(hash=hashlib.sha256(prompt.encode()).hexdigest(),time=int(now.timestamp()*1000))])
+            def read(step):
+                print(json.dumps(dict(req,id='test',liveStep=step)),file=files.stdin,flush=True)
+                return json.loads(files.stdout.readline())['value']
+            try:
+                assert not read(5)['live'].get('pid')
+                first=read(4)
+                assert first['live']['pid']==pid
+                req['stamp']=first['stamp']
+                assert read(4)==dict(stamp=req['stamp'],live=dict(step=4,pid=pid))
+            finally:
+                print('done',file=cli.stdin,flush=True)
+                assert cli.stdout.readline().strip()=='done'
+            assert read(4)==dict(stamp=req['stamp'],live=dict(step=4))
+        print('PASS matching live PID, other command excluded, unchanged transcript after exit')
+
+
 if __name__=='__main__':
+    probe(Path(__file__).with_name('files.py').read_text(encoding='utf8'))
     run(Path(__file__).with_name('turn.py').read_text(encoding='utf8'))

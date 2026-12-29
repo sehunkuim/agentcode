@@ -38,6 +38,17 @@ try{
    requests++;
    assert(!JSON.stringify(r).includes(q));
    const value=lookup(r);
+   if(requests>2){
+    assert.equal(r.liveStep,undefined);
+    assert.equal(Object.values(value.replies).at(-1),first+'\n\n'+second);
+    return route.fulfill({json:{value}});
+   }
+   if(r.liveStep===12){
+    assert.deepEqual(value.positions[0],[[11,first.length],[13,first.length+2+second.length]]);
+    assert.equal(value.replies[0],first+'\n\n'+second);
+    assert(!JSON.stringify(value).includes('private'));
+    return route.fulfill({json:{value:{...value,live:{step:12,pid:1234,logAge:18}}}});
+   }
    assert.deepEqual(Object.values(value.replies),['이전 답변','백그라운드에서 다운로드 진행 중']);
    assert.deepEqual(lookup({...r,stamp:value.stamp}),{stamp:value.stamp});
    assert.deepEqual(lookup({...r,account:randomUUID()}),{});
@@ -50,6 +61,7 @@ try{
   await route.fulfill({json:{value}});
  });
  let select,broadcast;
+ const first='분산 학습 검증 완료 ✅ 🚀',second='두 번째 작업을 시작했습니다.';
  const task={id:'cmd',status:'inProgress',type:'commandExecution',command:'python3 -u download.py'};
  const current={id:'now',time:now,prompt:q,answer:'',changes:[],activities:{cmd:task}};
  const turns=[{...current,id:'before',time:now-300000,error:'Stopped',stopped:true,activities:{}},current];
@@ -78,6 +90,41 @@ try{
  broadcast({session:{...session,running:false},turn:{...current,answer:'다운로드 완료'}});
  await p.waitForFunction(()=>document.querySelector('#turn-now .body')?.innerText==='다운로드 완료',null,{timeout:4000});
  assert.equal(requests,1);
+
+ // The provider completes an earlier task and starts another under the
+ // same prompt. A legacy chat snapshot still contains only the first text.
+ const when=Date.now(),follow='다음 작업도 진행해 줘';
+ fs.appendFileSync(log,[user(follow,when),reply(first,{step_index:11}),
+  {source:'SYSTEM',type:'SYSTEM_MESSAGE',content:'private'},reply(second,{step_index:13})].map(r=>JSON.stringify(r)).join('\n')+'\n');
+ const later={...current,id:'later',time:when,prompt:follow,answer:first+'\n',activities:{
+  'agy:10':{...task,id:'agy:10',status:'completed'},
+  'agy:12':{...task,id:'agy:12',command:'OMP_NUM_THREADS=4 /opt/env/bin/torchrun --standalone --nproc_per_node=2 train.py'},
+ }};
+ broadcast({session,turn:later});
+ const icon=p.locator('#turn-later .eventLive.verified');
+ await icon.waitFor({timeout:5500});
+ const checkOrder=async()=>{
+  const rows=await p.locator('#turn-later > .workBlock,#turn-later > .body').evaluateAll(nodes=>nodes.map(n=>n.classList.contains('body')?n.innerText:n.querySelector('[data-action]')?.dataset.action));
+  assert.deepEqual(rows,['agy:10',first,'agy:12',second]);
+ };
+ await checkOrder();
+ assert.match(await p.locator('.runStatus').innerText(),/답변 도착 · 서버 실행 중/);
+ assert.match(await p.locator('.runStatus small').innerText(),/로그 0:\d+ 전/);
+ assert.match(await icon.getAttribute('title'),/1234/);
+ assert.deepEqual(await icon.evaluate(n=>[getComputedStyle(n).whiteSpace,getComputedStyle(n,'::before').animationName]),['nowrap','agentRunning']);
+ await p.emulateMedia({reducedMotion:'reduce'});
+ assert.equal(await icon.evaluate(n=>getComputedStyle(n,'::before').animationName),'none');
+ broadcast({session,turn:later});
+ await p.waitForTimeout(250);
+ await checkOrder();
+ broadcast({session:{...session,recovering:true},turn:later});
+ await p.waitForSelector('.runStatus.needsInput',{timeout:3000});
+ assert.equal(await p.locator('.verified').count(),0);
+ broadcast({session:{...session,running:false},turn:{...later,activities:{'agy:12':{...later.activities['agy:12'],status:'completed'}}}});
+ await p.locator('.runStatus').waitFor({state:'hidden',timeout:3500});
+ assert.equal(await p.locator('.eventLive.verified').count(),0);
+ assert.deepEqual(await p.locator('#turn-later .body').allInnerTexts(),[first,second]);
+ console.log('PASS two replies around background tool, stale first text, live indicator, reduced motion, reconnect and finish');
  assert.deepEqual(errors,[]);
  console.log('PASS public answers only, independent repeated prompts, account isolation, stale snapshots, native completion');
 }finally{await b.close();fs.rmSync(home,{recursive:true,force:true})}

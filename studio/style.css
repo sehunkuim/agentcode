@@ -1454,7 +1454,7 @@ body:has(#agents[hidden]) #workbench .titlebar .codicon-comment-discussion {
 #agents .eventVerb,#agents .eventLines {white-space:nowrap;flex:none}
 #agents .eventLines,#agents .eventExit {opacity:.75;font-size:11px;font-variant-numeric:tabular-nums}
 #agents .events .eventError {color:var(--studio-errorForeground,#eb887f)}
-#agents .events .eventLive {color:var(--studio-textLink-foreground,#65bade)}
+#agents .events .eventLive {display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex:none;color:var(--studio-textLink-foreground,#65bade)}
 #agents .events pre {margin:3px 0;padding:7px 10px;font:11.5px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}
 #agents .events .eventOutput {background:var(--studio-surface)}
 .events pre,
@@ -2551,13 +2551,21 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 }
 #agents .runStatus[hidden],#agents .runStatus button[hidden],#agents .runStatus small:empty {display:none}
 #agents .runStatus::before {content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--studio-textLink-foreground,#58a6ff)}
+#agents .runStatus.verified::before,#agents .events .eventLive.verified::before {
+ content:'';display:inline-block;flex:none;box-sizing:border-box;width:11px;height:11px;border-radius:50%;
+ border:1.5px solid var(--studio-textLink-foreground,#58a6ff);border-right-color:transparent;background:none
+}
+@media(prefers-reduced-motion:no-preference){
+ #agents .runStatus.verified::before,#agents .events .eventLive.verified::before {animation:agentRunning .9s linear infinite}
+ @keyframes agentRunning {to{transform:rotate(1turn)}}
+}
 #agents .runStatus.needsInput::before {background:var(--studio-editorWarning-foreground,#dba047)}
 #agents .runStatus span,#agents .runStatus small {overflow:hidden;text-overflow:ellipsis}
 #agents .runStatus time,#agents .runStatus small {font-size:11.5px;color:var(--studio-descriptionForeground,var(--studio-ink))}
 #agents .runStatus button {margin-left:auto;flex:none;font:inherit;color:var(--studio-textLink-foreground,#66afff);padding:1px 5px;border-radius:4px}
 #agents .runStatus button:hover {background:var(--studio-hover)}
 @media(prefers-reduced-motion:no-preference){
- #agents .runStatus:not(.needsInput)::before {animation:agentWorking 2.4s ease-in-out infinite}
+ #agents .runStatus:not(.needsInput,.verified)::before {animation:agentWorking 2.4s ease-in-out infinite}
  @keyframes agentWorking {50% {opacity:.45}}
 }
 #agents #queuedMessages {flex:none;max-height:min(24vh,158px);margin:3px 12px 0;overflow:auto;scrollbar-width:thin;border-radius:8px;border:1px solid var(--studio-line);background:var(--studio-surface);font-size:12px}
