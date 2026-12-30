@@ -21,7 +21,7 @@ function revision(previous, next, source) {
 }
 
 export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,button,notice,open,choose,lastWorkspace,api,
-	accountEntries,initial,canSwitch,accountBusy=()=>false,changed,login,showChat,removedHosts,socketUrl,exitBot}) {
+	accountEntries,initial,canSwitch,accountBusy=()=>false,changed,login,showChat,removedHosts,socketUrl,exitBot,rememberCatalog}) {
 	const shelf = el('section','',$('targets'));
 	shelf.id = 'botShelf';
 	shelf.setAttribute('aria-label','Bots');
@@ -219,7 +219,10 @@ export function createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,b
 		ws.onopen=()=>ws.send(JSON.stringify({...active,agent:provider,account:id,op:'catalog',reload:force}));
 		ws.onmessage=e=>{
 			const data=JSON.parse(e.data);
-			if(data.catalog)report(provider,id,data.catalog);
+			if(data.catalog){
+				report(provider,id,data.catalog);
+				rememberCatalog?.(provider,id,data.catalog);
+			}
 			else info.set(key,{...info.get(key),failed:true,checked:Date.now()});
 			ws.close();
 		};

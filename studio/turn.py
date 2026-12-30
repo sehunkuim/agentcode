@@ -310,6 +310,33 @@ class Changes:
 def cli_args(exe,*args):
 	return [*(exe if isinstance(exe,list) else [exe]),*args]
 
+def agy_models(raw):
+	# Keep the CLI's order and concrete variant IDs. Never infer support for
+	# thought levels from another model or another user's account.
+	models,seen,groups=[],set(),{}
+	for row in raw.decode(errors='replace').splitlines():
+		row=re.sub(r'\x1b\[[0-9;]*m','',row).strip()
+		parts=re.split(r'\t+| {2,}',row,maxsplit=1)
+		if len(parts)!=2:continue
+		name,label=parts[0],parts[1].strip()
+		if not label or name in seen or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,120}',name):continue
+		if name.lower() in ('model','id','model_id'):continue
+		seen.add(name)
+		base,_,level=name.rpartition('-')
+		if not base or level not in ('low','medium','high','xhigh','max','minimal','ultra'):
+			if name not in groups:
+				groups[name]=dict(id=name,label=label,efforts=[])
+				models.append(groups[name])
+			continue
+		if base not in groups:
+			groups[base]=dict(id=base,label=label.rsplit(' (',1)[0],efforts=[])
+			models.append(groups[base])
+		entry=groups[base]
+		entry.setdefault('default',level)
+		entry['efforts'].append(level)
+		entry.setdefault('variants',{})[level]=name
+	return models
+
 def claude_model_rows(rows):
 	models,seen=[],set()
 	for row in rows:
@@ -360,7 +387,7 @@ def claude_models(exe):
 				if models:return models
 	except (OSError,ValueError,AttributeError,subprocess.SubprocessError):
 		pass
-	return [dict(id=n,label=n.title(),desc='CLI 모델 정보를 불러오지 못했습니다 · '+n,efforts=[])
+	return [dict(id=n,label=n.title(),fallback=True,desc='CLI 모델 정보를 불러오지 못했습니다 · '+n,efforts=[])
 			for n in ('sonnet','opus','haiku','fable')]
 
 def claude_model_arg(value):
@@ -1602,24 +1629,11 @@ def main():
 					raw=subprocess.check_output(cli_args(exe,'models'),stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
 				except (OSError,subprocess.SubprocessError): raw=b''
 				extras.update(account.result())
-			models=[]
-			for row in raw.decode(errors='replace').splitlines():
-				if '\t' not in row:
-					continue
-				name,label=row.split('\t',1)
-				base,_,level=name.rpartition('-')
-				if level not in ('low','medium','high','xhigh','max','minimal'):
-					models.append(dict(id=name,label=label,efforts=['low','medium','high','xhigh','max']))
-					continue
-				entry=next((m for m in models if m['id']==base),None)
-				if not entry:
-					entry=dict(id=base,label=label.rsplit(' (',1)[0],efforts=[],variants={},default=level)
-					models.append(entry)
-				entry['efforts'].append(level)
-				entry['variants'][level]=name
+			models=agy_models(raw)
 			emit(catalog={'models':models,**extras})
 		else:
-			emit(catalog={'models':claude_models(args[0]),**extras})
+			models=claude_models(args[0])
+			emit(catalog={'models':models,'fallback':any(m.get('fallback') for m in models),**extras})
 		return
 	try:
 		tracker=None if request.get('login') or request.get('query') else Changes()

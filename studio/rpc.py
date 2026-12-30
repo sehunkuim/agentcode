@@ -273,7 +273,7 @@ def rpc(child, req, emit, cancel):
 		if not method and i in steering:
 			ack(i, steering.pop(i)==result.get('turnId') and 'error' not in packet)
 			continue
-		if 'error' in packet and i not in (11,12,13,14):
+		if 'error' in packet and i not in (11,12,13,14) and not (query=='catalog' and i==3):
 			message=packet['error'].get('message') or 'Request failed'
 			# Retry rejected resumes only, never replay turn/start.
 			if i==6 and resume_options and not primary and 'already has an active writer' in message.lower():
@@ -349,13 +349,25 @@ def rpc(child, req, emit, cancel):
 				else:
 					call(6, 'thread/start', **opts)
 		elif i == 2:
-			active['models'] = [dict(id=m['model'], label=m['displayName'], default=m['defaultReasoningEffort'],
-				efforts=[o['reasoningEffort'] for o in m['supportedReasoningEfforts']],
-				selected=m.get('isDefault'),tiers=m.get('serviceTiers',[]),desc=m.get('description',''))
-				for m in result['data'] if not m.get('hidden')]
+			models=active.setdefault('models',[])
+			for m in result.get('data') or []:
+				if not isinstance(m,dict) or m.get('hidden'):continue
+				name=m.get('model') or m.get('id')
+				if not name or any(row['id']==name for row in models):continue
+				models.append(dict(id=name,label=m.get('displayName') or name,default=m.get('defaultReasoningEffort'),
+					efforts=[o['reasoningEffort'] for o in m.get('supportedReasoningEfforts') or [] if isinstance(o,dict) and o.get('reasoningEffort')],
+					selected=m.get('isDefault'),tiers=m.get('serviceTiers') or [],desc=m.get('description','')))
+			cursor=result.get('nextCursor')
+			if isinstance(cursor,str) and cursor and cursor not in history_cursors and len(history_cursors)<3:
+				history_cursors.add(cursor)
+				call(2,'model/list',limit=100,cursor=cursor)
+				continue
+			# Preserve discovered models even when optional config or plugin
+			# requests fail or the CLI closes before initialization completes.
+			if models:emit(catalog=dict(active))
 			call(3, 'config/read', cwd=cwd, includeLayers=False)
 		elif i == 3:
-			cfg = result.get('config',{})
+			cfg = result.get('config') or {}
 			# Omit secrets.
 			active.update(model=cfg.get('model'), effort=cfg.get('model_reasoning_effort'),
 						  mcp=[dict(name=k,enabled=v.get('enabled',True)) for k,v in (cfg.get('mcp_servers') or {}).items() if isinstance(v,dict)],

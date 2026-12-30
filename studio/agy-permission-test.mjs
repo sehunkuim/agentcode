@@ -85,7 +85,7 @@ try{
  await card.waitFor();
  await p.click('#stopAgent');
  await card.waitFor({state:'detached'});
- await p.getByText('Stopped',{exact:true}).waitFor();
+ await last.getByText('중지 요청으로 실행을 종료했습니다.',{exact:true}).waitFor();
  assert.deepEqual(errors,[]);
  console.log('PASS one-time ACP approval after reload, session resume, actual failure, decline, recovery draft, stop');
 } catch(e) {

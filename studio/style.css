@@ -2856,3 +2856,16 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 	#agents #place[data-host]::before {display:none}
 	#agents .events .eventFileHint,#agents #pendingBar #reviewNoun {display:none}
 }
+
+#composerMenu[data-kind=model] .pickerHeading {
+	position:sticky;top:-5px;z-index:1;display:flex;align-items:center;gap:6px;
+	padding-block:2px 5px;background:var(--studio-menu-background,var(--studio-surface));
+}
+#agents #composerMenu[data-kind=model] {scroll-padding-top:32px}
+#composerMenu[data-kind=model] .pickerRow {padding-block:5px}
+#composerMenu[data-kind=model] .pickerName small {font-size:11px;-webkit-line-clamp:2}
+#composerMenu .catalogLabel {margin-left:auto;font-size:11px;color:var(--studio-descriptionForeground,var(--secondary))}
+#composerMenu .pickerHeading button {width:23px;height:23px;padding:4px;display:grid;place-items:center;background:transparent;color:inherit;border-radius:5px}
+#composerMenu .pickerHeading button:hover {background:var(--studio-hover);color:var(--studio-ink)}
+#composerMenu .pickerHeading svg {width:14px;height:14px}
+#agents #compose #modelPicker[data-catalog=stale] .pickerText {text-decoration:underline dotted var(--studio-editorWarning-foreground,#cd9b51);text-underline-offset:3px}

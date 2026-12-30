@@ -171,19 +171,29 @@ function bridge(host){
  });
  return proc;
 }
-const catalogCache=new Map();
+const catalogCache=new Map(),catalogPending=new Map();
+const catalogKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account,s.bot]);
 function stampQuota(rows){
  return rows.map(q=>({...q,at:Date.now()}));
 }
 function updateQuota(s,rows){
- const key=JSON.stringify([s.host,s.root,s.agent,s.account]);
+ const key=catalogKey(s);
  const catalog=catalogCache.get(key)?.data.catalog;
  if(catalog)catalog.quota=rows;
 }
 async function query(r){
- const key=JSON.stringify([r.host,r.root,r.agent,r.account]);
+ const key=catalogKey(r);
+ if(r.op!=='catalog')return runQuery(r,key);
  const cached=catalogCache.get(key);
- if(r.op==='catalog'&&!r.reload&&cached?.until>Date.now())return cached.data;
+ if(!r.reload&&cached?.until>Date.now())return cached.data;
+ // The account shelf and split editors frequently ask for exactly the same CLI.
+ const running=catalogPending.get(key);
+ if(running)return running;
+ const request=runQuery(r,key);
+ catalogPending.set(key,request);
+ try{return await request}finally{catalogPending.delete(key)}
+}
+async function runQuery(r,key){
  const cfg=invocation(r,'',[],false);
  if(r.op==='addons'){
   const addon=r.addon;
@@ -197,7 +207,16 @@ async function query(r){
  const data=await new Promise((resolve,reject)=>{
   let result,warning;
   const history=r.op==='read'||r.op==='threads'||r.op==='files'&&!!r.ref;
-  const timer=setTimeout(()=>{warning='History request timed out';proc.kill()},r.op==='addons'?88000:history?60000:25000);
+  const timer=setTimeout(()=>{
+   warning='History request timed out';
+   // A jump process may inherit stderr and postpone the SSH close event.
+   // Bound a metadata lookup independently of the relay's cleanup.
+   if(r.op==='catalog'){
+    if(result?.catalog?.models?.length)resolve(result);
+    else reject(Error('Unable to load catalog · '+r.agent+' / '+r.host));
+   }
+   proc.kill();
+  },r.op==='addons'?88000:history?60000:25000);
   proc.on('error',reject);proc.stderr.resume();proc.stdin.on('error',()=>{});
   proc.stdin.end(JSON.stringify({...cfg,...routing(r),ref:r.ref,root:r.root,query:r.op})+'\n');
   readline.createInterface({input:proc.stdout}).on('line',line=>{
@@ -215,8 +234,10 @@ async function query(r){
  });
  if(r.op==='catalog'){
   if(data.catalog?.quota)data.catalog.quota=stampQuota(data.catalog.quota);
-  if(catalogCache.size>=48)catalogCache.delete(catalogCache.keys().next().value);
-  catalogCache.set(key,{data,until:Date.now()+120000});
+  if(data.catalog?.models?.length&&!data.catalog.fallback){
+   if(catalogCache.size>=48)catalogCache.delete(catalogCache.keys().next().value);
+   catalogCache.set(key,{data,until:Date.now()+120000});
+  }else catalogCache.delete(key);
  }
  return data;
 }
@@ -579,7 +600,7 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
   if(login){
    delete t.link;
    t.answer='';
-   catalogCache.delete(JSON.stringify([s.host,s.root,s.agent,s.account]));
+   catalogCache.delete(catalogKey(s));
   }
   if(code===255&&s.host!=='Local'){
    delete s.interruptKey;
@@ -686,7 +707,7 @@ function interactiveLogin(ws){
    });
    proc.on('close',code=>{
     if(finished)return;
-    if(code===0)catalogCache.delete(JSON.stringify([r.host,r.root,r.agent,r.account]));
+    if(code===0)catalogCache.delete(catalogKey(r));
     finish(code===0?'success':'failed');
    });
   }catch{finish('failed');}
@@ -870,6 +891,7 @@ hub.on('connection',(ws,req)=>{
     if(r.op==='threads'&&!['codex','claude'].includes(r.agent))throw Error('Unsupported history provider');
     if((r.op==='read'||r.op==='files'&&r.ref!==undefined)&&!validId(r.ref))throw Error('Invalid thread ID');
     const generation=readGeneration;
+    const catalogRequest=r.op==='catalog'&&typeof r.catalogRequest==='string'?r.catalogRequest.slice(0,64):undefined;
     const imported=()=>[...sessions.values()].find(s=>matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&s.ref===r.ref);
     const previous=r.op==='read'&&imported();
     if(previous&&(previous.running||r.agent==='agy'))return send({selected:previous.id,historyRequest:r.historyRequest});
@@ -899,9 +921,9 @@ hub.on('connection',(ws,req)=>{
        for(const s of sessions.values())if(matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&names.has(s.ref))
         s.nativeTitle=names.get(s.ref)||s.nativeTitle;
       }
-      send({...result,agent:r.agent,historyRequest:r.historyRequest});
+      send({...result,agent:r.agent,historyRequest:r.historyRequest,catalogRequest});
      }
-    }).catch(e=>send({warning:e.message,agent:r.agent,historyRequest:r.historyRequest}));
+    }).catch(e=>send({warning:e.message,agent:r.agent,historyRequest:r.historyRequest,catalogRequest}));
     return;
    }
    if(r.op==='list')return send({queueVersion:1,profiles:true,list:[...sessions.values()].filter(s=>matches(s,r)).map(meta).sort((a,b)=>b.time-a.time)});

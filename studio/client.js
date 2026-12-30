@@ -2107,7 +2107,17 @@ function savedPrefs() {
 	catch{return {};}
 }
 function savePrefs() {
-	try{localStorage.setItem(prefsKey(),JSON.stringify(optionState()));}
+	const next=optionState();
+	if(!catalog.models.length){
+		const prior=savedPrefs();
+		settings={...settings,mode:next.mode};
+		try{localStorage.setItem(prefsKey(),JSON.stringify({...prior,mode:next.mode}));}catch{notice('이 창에서만 적용됩니다.');}
+		return;
+	}
+	settings={...next,autoModel:!next.model&&!!settings?.autoModel};
+	const variant=modelInfo()?.variants?.[next.effort];
+	if(variant)settings.wireModel=variant;
+	try{localStorage.setItem(prefsKey(),JSON.stringify(settings));}
 	catch{notice('설정 저장에 실패했습니다. 이 창에서만 적용됩니다.');}
 }
 // A locally saved choice always wins, including a deliberate downgrade.
@@ -2131,7 +2141,7 @@ function fillEfforts(previous = {}) {
 			),
 		);
 	const defaultLevel = previous.effort ?? (m?.id === catalog.model ? catalog.effort : null) ?? m?.default;
-	effort.value = levels.includes(defaultLevel) ? defaultLevel : '';
+	effort.value = levels.includes(defaultLevel) ? defaultLevel : m?.variants ? m.default : '';
 	if (m?.variants) effort.options[0].disabled = true;
 	tier.replaceChildren(new Option('Standard', 'default'));
 	for (const item of m?.tiers || []) tier.add(new Option(item.name, item.id));
@@ -2143,16 +2153,111 @@ function fillEfforts(previous = {}) {
 	effort.title = 'Reasoning effort';
 	tier.title = m?.tiers?.find((t) => t.id === tier.value)?.description || 'Speed';
 }
+// A catalog is scoped like a CLI invocation. Never persist account names, quota,
+// plugin configuration, prompts or session state alongside model metadata.
+const modelCacheKey='agentcode.models.v1';
+const modelScope=(provider=agent.value,account=shelf?.scope().account,bot=shelf?.scope().bot)=>
+	JSON.stringify([active.host,active.root,provider,account||'',bot||'']);
+function cachedModels(){
+	try{
+		const rows=JSON.parse(localStorage.getItem(modelCacheKey)||'[]');
+		return rows.filter(r=>r?.at>Date.now()-7*86400000&&Array.isArray(r.models)&&r.models.length);
+	}catch{return [];}
+}
+function modelRows(rows){
+	const seen=new Set(),out=[];
+	for(const m of Array.isArray(rows)?rows:[]){
+		if(typeof m?.id!=='string'||!/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,120})?$/.test(m.id)||seen.has(m.id))continue;
+		const efforts=Array.isArray(m.efforts)?m.efforts.filter(v=>typeof v==='string'&&/^[a-z][a-z0-9-]{0,24}$/.test(v)):[];
+		const tiers=Array.isArray(m.tiers)?m.tiers.filter(t=>t?.id&&t.name).map(({id,name})=>({id,name})):[];
+		const row={id:m.id,label:String(m.label||m.id||'CLI 자동').slice(0,140),default:m.default,selected:!!m.selected,efforts,tiers};
+		if(m.variants){
+			const levels=efforts.filter(k=>typeof m.variants[k]==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,120}$/.test(m.variants[k]));
+			if(!levels.length)continue;
+			row.efforts=levels;
+			row.variants=Object.fromEntries(levels.map(k=>[k,m.variants[k]]));
+			if(!levels.includes(row.default))row.default=levels[0];
+		}
+		out.push(row);seen.add(m.id);
+		if(out.length>=160)break;
+	}
+	return out;
+}
+function rememberModels(scope,c){
+	const models=modelRows(c.models);
+	if(!models.length||c.fallback)return;
+	const row={scope,at:Date.now(),models,model:c.model,effort:c.effort};
+	try{
+		const rows=cachedModels().filter(r=>r.scope!==scope);
+		localStorage.setItem(modelCacheKey,JSON.stringify([row,...rows.slice(0,23)]));
+	}catch{ /* Storage can be full. The live picker still works. */ }
+}
+let catalogScope, catalogRequest, catalogTimeout, catalogRetry, catalogAttempt=0, catalogTime=0;
+function clearCatalogRequest(){
+	clearTimeout(catalogTimeout);clearTimeout(catalogRetry);catalogRequest=null;
+}
+function modelStatus(state){
+	const picker=$('model');
+	picker.dataset.catalog=state;
+	if(!catalog.models.length){
+		const name=state==='loading'?'모델 조회 중…':'모델 다시 조회';
+		picker.replaceChildren(new Option(name,''));
+		fillEfforts();
+	}
+	syncComposer?.();
+}
+function catalogFailure(){
+	clearCatalogRequest();
+	modelStatus('stale');
+	// A down gateway must not start an endless chain of new SSH connections.
+	const delay=[4000,18000][catalogAttempt++];
+	if(!delay)return;
+	catalogRetry=setTimeout(()=>{
+		if(connected&&!document.hidden&&foreground()&&!$('agents').hidden)requestModels(true);
+	},delay);
+}
+function requestModels(reload){
+	if(!connected||catalogRequest||catalogScope!==modelScope())return;
+	clearTimeout(catalogRetry);
+	catalogRequest=crypto.randomUUID();
+	send({op:'catalog',catalogRequest,agent:agent.value,...active,reload});
+	catalogTimeout=setTimeout(catalogFailure,28000);
+	modelStatus('loading');
+}
+function refreshModels(){
+	if(catalogRequest||!connected||document.hidden||!foreground()||$('agents').hidden)return;
+	if(Date.now()-catalogTime>120000||$('model').dataset.catalog==='stale'){
+		catalogAttempt=0;
+		requestModels(true);
+	}
+}
+window.addEventListener('online',refreshModels);
+window.addEventListener('focus',refreshModels);
+document.addEventListener('visibilitychange',refreshModels);
 function loadCatalog(reload = false, options) {
 	drawCliStatus();
-	const preferences=savedPrefs();
-	settings = options || preferences;
-	catalog = { models: [] };
+	const scope=modelScope(),preferences=savedPrefs();
+	settings=options?.model?{...options}:{...preferences};
+	if(options?.effort&&!options.model&&!preferences.model)settings.effort=options.effort;
 	restoreMode(preferences);
-	$('model').replaceChildren(new Option('Default model', ''));
-	fillEfforts();
-	if (connected) {
-		send({op:'catalog',agent:agent.value,...active,reload:reload||refreshAccount});
+	if(scope!==catalogScope){
+		clearCatalogRequest();
+		catalogScope=scope;catalogAttempt=0;catalogTime=0;
+		const cached=cachedModels().find(row=>row.scope===scope);
+		catalog=cached?{models:cached.models,model:cached.model,effort:cached.effort}:{models:[]};
+	}
+	if(catalog.models.length)paintModels();
+	else if(settings.model){
+		// An imported session may have a known CLI identifier before its first
+		// successful catalog fetch. Preserve the exact wire ID while offline.
+		const variants=settings.wireModel&&settings.effort?{[settings.effort]:settings.wireModel}:undefined;
+		const rows=modelRows([{id:settings.model,label:settings.model,variants,efforts:settings.effort?[settings.effort]:[]}]);
+		if(rows.length){catalog={models:rows};paintModels();}
+	}
+	if(!catalog.models.length)modelStatus('loading');
+	if(connected){
+		if(reload||refreshAccount)catalogAttempt=0;
+		requestModels(reload||refreshAccount);
 		refreshAccount=false;
 		if(loginPending&&!loadingChat){
 			loginPending=false;
@@ -2161,32 +2266,59 @@ function loadCatalog(reload = false, options) {
 	}
 }
 function renderCatalog(c) {
-	catalog = c;
-	if(agent.value==='agy')refreshModeTitle();
+	clearCatalogRequest();
+	const models=modelRows(c?.models);
+	const stale=!models.length||!!c.fallback;
 	shelf?.report(agent.value,shelf.scope().account,c);
+	if(stale&&(!models.length||catalog.models.length)){
+		if(c.quota)catalog.quota=c.quota;
+		drawQuota();
+		return catalogFailure();
+	}
+	const details=new Map(c.models.map(m=>[m?.id,m]));
+	for(const m of models){
+		m.desc=details.get(m.id)?.desc;
+		if(m.tiers.length)m.tiers=details.get(m.id).tiers;
+	}
+	catalog={...c,models};
+	if(agent.value==='agy')refreshModeTitle();
 	drawQuota();
 	commandMenu.refresh();
-	const picker = $('model');
+	paintModels();
+	if(stale)return catalogFailure();
+	catalogAttempt=0;catalogTime=Date.now();
+	rememberModels(catalogScope,catalog);
+	modelStatus('ready');
+}
+function paintModels(){
+	const c=catalog,picker=$('model');
 	picker.replaceChildren();
-	if(!c.models.some(m=>m.id===''))picker.add(new Option('Default model', ''));
-	for (const m of c.models) {
-		const opt = new Option(m.label || m.id, m.id);
-		opt.title = m.desc || m.id;
+	if(!c.models.some(m=>m.id===''))picker.add(new Option('CLI 자동',''));
+	for(const m of c.models){
+		const label=m.id===''&&m.label.startsWith('Default · ')?m.label.slice(10)+' · 기본':m.label;
+		const opt=new Option(label||m.id,m.id);
+		opt.title=m.desc||m.id;
 		picker.add(opt);
 	}
-	const preferred = settings.model ?? c.model ?? c.models.find((m) => m.selected)?.id ?? '';
-	let model = c.models.find(
-		(m) => m.id === preferred || Object.values(m.variants || {}).includes(preferred),
-	);
+	const find=id=>id&&c.models.find(m=>m.id===id||Object.values(m.variants||{}).includes(id));
+	const preferred=settings.model||c.model;
+	let model=find(preferred);
 	if(!model&&agent.value==='claude'&&preferred){
 		const family=/^(?:claude-)?(opus|sonnet|fable|haiku)(?:-|:|$)/i.exec(preferred)?.[1];
 		if(family)model=c.models.find(m=>m.id&&m.id.split(':')[0].replace(/^claude-/,'').split('-')[0]===family);
 	}
-	picker.value = model?.id || '';
-	const variantLevel = Object.entries(model?.variants || {}).find(([, id]) => id === preferred)?.[0];
-	fillEfforts(variantLevel ? { ...settings, effort: variantLevel } : settings);
+	// Some CLIs provide a preferred model, some only an ordered list.
+	// An empty model from an old loading placeholder is not a saved choice.
+	model=settings.autoModel?c.models.find(m=>m.id===''):
+		model||find(c.model)||c.models.find(m=>m.selected)||c.models[0];
+	picker.value=model?.id||'';
+	const variant=Object.entries(model?.variants||{}).find(([,id])=>id===preferred)?.[0];
+	const matched=!settings.model||find(settings.model)===model;
+	fillEfforts(variant?{...settings,effort:variant}:matched?settings:{});
+	syncComposer?.();
 }
 $('model').onchange = () => {
+	settings={autoModel:!$('model').value};
 	fillEfforts();
 	savePrefs();
 };
@@ -2258,20 +2390,35 @@ function setupComposer(){
 			node.dataset.provider=value;
 		}else icon(node,id==='mode'?({edit:'shield',read:'eye',full:'unlock'}[value]||'shield'):id);
 	}
-	function open(entry){
+	function open(entry,redraw=false){
 		const {trigger,select,id}=entry;
 		if(trigger.disabled||trigger.hidden)return;
-		if(owner===entry)return close(true);
-		close();owner=entry;typed='';index=-1;
+		if(!redraw&&owner===entry)return close(true);
+		if(!redraw)close();
+		if(id==='model'&&!redraw)refreshModels();
+		owner=entry;typed='';index=-1;
 		trigger.setAttribute('aria-expanded','true');
 		list.replaceChildren();list.dataset.kind=id;
 		list.setAttribute('aria-label',descriptions[id]);
-		el('div',descriptions[id],list).className='pickerHeading';
+		const heading=el('div',descriptions[id],list);
+		heading.className='pickerHeading';
+		if(id==='model'){
+			const state=select.dataset.catalog;
+			const count=catalog.models.filter(m=>m.id).length;
+			const status=state==='loading'?'조회 중…':state==='stale'?(count?'이전 목록':'조회 실패'):'CLI 연동 · '+count+'개';
+			el('span',status,heading).className='catalogLabel';
+			const retry=button(heading,'',()=>{catalogAttempt=0;requestModels(true);},'모델 다시 불러오기');
+			retry.type='button';retry.disabled=!!catalogRequest;
+			retry.setAttribute('aria-label','모델 다시 불러오기');
+			retry.setAttribute('aria-keyshortcuts','Alt+R');
+			retry.title+=' (Alt+R)';
+			icon(retry,'refresh');
+		}
 		choices=Array.from(select.options,(o,i)=>{
 			const row=el('div','',list);row.id='choice-'+id+'-'+i;
 			row.className='pickerRow';row.dataset.value=o.value;
 			row.setAttribute('role','option');row.setAttribute('aria-selected',String(o.selected));
-			row.setAttribute('aria-disabled',String(o.disabled));
+			row.setAttribute('aria-disabled',String(o.disabled||id==='model'&&!catalog.models.length&&!!catalogRequest));
 			const art=el('span','',row);art.className='pickerArt';decorate(art,id,o.value);
 			const body=el('span','',row);body.className='pickerName';
 			el('span',o.text,body);
@@ -2281,6 +2428,7 @@ function setupComposer(){
 			row.onpointermove=()=>highlight(i,false);
 			row.onclick=()=>{
 				if(o.disabled||o.parentElement!==select||owner!==entry)return;
+				if(id==='model'&&!catalog.models.length){catalogAttempt=0;requestModels(true);return;}
 				close(true);
 				if(select.selectedIndex!==i){
 					select.selectedIndex=i;
@@ -2298,9 +2446,10 @@ function setupComposer(){
 		const up=b.top>height-b.bottom;
 		const top=rect(form).top;
 		const anchor=top>=260?top:b.top;
-		list.style.maxHeight=Math.min(390,(up?anchor:height-b.bottom)-14)+'px';
+		list.style.maxHeight=Math.min(id==='model'?540:390,(up?anchor:height-b.bottom)-14)+'px';
 		list.style.top=up?'auto':b.bottom+6+'px';list.style.bottom=up?height-anchor+7+'px':'auto';
-		list.showPopover();list.focus({preventScroll:true});
+		if(!list.matches(':popover-open'))list.showPopover();
+		list.focus({preventScroll:true});
 		highlight(select.selectedOptions[0]?.disabled?Array.from(select.options).findIndex(o=>!o.disabled):select.selectedIndex);
 	}
 	list.onkeydown=e=>{
@@ -2308,6 +2457,9 @@ function setupComposer(){
 		const {options}=owner.select;
 		const k=e.key;
 		if(k==='Tab'){close(true);return;}
+		if(owner.id==='model'&&e.altKey&&k.toLowerCase()==='r'){
+			e.stopPropagation();e.preventDefault();catalogAttempt=0;requestModels(true);return;
+		}
 		e.stopPropagation();e.preventDefault();
 		if(k==='Escape')return close(true);
 		if(k==='Enter'||k===' ')return choices[index]?.click();
@@ -2331,7 +2483,13 @@ function setupComposer(){
 		const entry={select,trigger,id};entries.push(entry);
 		trigger.onclick=()=>open(entry);pickerActions.set(id,trigger.onclick);
 		trigger.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();open(entry);}};
-		new MutationObserver(()=>{if(owner===entry)close();sync();}).observe(select,{childList:true,attributes:true,attributeFilter:['hidden','disabled','data-level','title']});
+		new MutationObserver(()=>{
+			sync();
+			if(owner===entry){
+				if(id==='model'&&!select.disabled&&!select.hidden)open(entry,true);
+				else close();
+			}
+		}).observe(select,{childList:true,attributes:true,attributeFilter:['hidden','disabled','data-level','data-catalog','title']});
 		select.addEventListener('change',sync);
 	}
 	function sync(){
@@ -2342,6 +2500,10 @@ function setupComposer(){
 			const name=descriptions[id]+' · '+label;
 			trigger.title=id==='mode'&&select.title?select.title:name;
 			if((id==='model'||id==='tier')&&select.title&&!['Model','Speed',label].includes(select.title))trigger.title+='\n'+select.title;
+			if(id==='model'){
+				trigger.dataset.catalog=select.dataset.catalog||'loading';
+				if(select.dataset.catalog==='stale')trigger.title+='\nCLI 조회 실패 · 클릭하여 다시 불러오기';
+			}
 			trigger.setAttribute('aria-label',name);
 			if(item.last===select.value&&item.label===label)continue;
 			item.last=select.value;item.label=label;trigger.dataset.value=select.value;
@@ -3914,6 +4076,7 @@ function reset() {
 	clearImages();
 	empty();
 	drawRail();
+	loadCatalog();
 	input();
 	updateControls();
 	draft.focus();
@@ -5535,13 +5698,14 @@ function changeIdentity(restore=true,accountSwitch=false){
 	if(restore)draftProject='';
 	for(const job of titleJobs.values())clearTimeout(job.timer);
 	titleJobs.clear();
+	clearCatalogRequest();catalogScope=null;
 	store=[];conversation=[];catalog={models:[]};
 	if(foreground()){
 		if(selected)chatSession.chatId=selected;else delete chatSession.chatId;
 	}
 	restoreMode();
 	if(restore&&!accountSwitch){draft.value='';setContext(null);clearImages();}
-	empty();drawRail();input();updateControls();connect();
+	empty();drawRail();loadCatalog();input();updateControls();connect();
 }
 // Switch an idle composer to the authenticated service. Existing sessions
 // and their review queues stay with the process that owns them.
@@ -5577,6 +5741,8 @@ function connect() {
 		else loadCatalog();
 	};
 	chat.onclose = () => {
+		clearCatalogRequest();
+		modelStatus('stale');
 		loadingChat=restoreJob=null;
 		loadingThreads.clear();openingThread=null;historyDraw?.();
 		for (const done of previewRequests.values()) done({ error: 'Disconnected' });
@@ -5627,8 +5793,13 @@ function connect() {
 			legacyReviews=null;return updateReviews(msg);
 		}
 		if(msg.reviewId&&msg.pair&&!pendingReviews.some(c=>c.reviewId===msg.reviewId))return;
-		if (msg.catalog) {
-			if (msg.agent === agent.value) renderCatalog(msg.catalog);
+		if(msg.catalog||msg.catalogRequest||typeof msg.warning==='string'&&msg.warning.startsWith('Unable to load catalog')){
+			// Older services reply without a request ID. The chat socket is
+			// replaced on every account, workspace or provider change.
+			if(msg.agent!==agent.value||catalogScope!==modelScope()||
+				msg.catalogRequest&&msg.catalogRequest!==catalogRequest)return;
+			if(msg.catalog)renderCatalog(msg.catalog);
+			else catalogFailure();
 			return;
 		}
 		if (msg.warning) {
@@ -6370,6 +6541,7 @@ $('compose').onsubmit = (e) => {
 	submit();
 };
 shelf=createBotShelf({$,active,hosts,agent,agents,dialog,ask,icon,el,button,notice,open:peer?.open||open,choose,lastWorkspace,api,removedHosts,
+	rememberCatalog:(provider,id,c)=>rememberModels(modelScope(provider,id||null,null),c),
 	socketUrl:(provider,id)=>{
 		const url=chat?.url?.replace(':4180/',':4177/');
 		return profileSocket(url,provider,id);
