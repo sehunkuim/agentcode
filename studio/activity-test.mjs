@@ -70,3 +70,47 @@ for(const line of [script,script.slice(0,-8),ignore,ignore.slice(0,-6)]){
 assert.deepEqual(rowsFor(ignore).map(s=>s.kind),['list','edit']);
 assert.deepEqual(rowsFor('wc -l data/train | sort; rg KEY src | head; .venv/bin/python train.py').map(s=>s.kind),['read','search','run']);
 console.log('PASS truncated Codex wrappers, piped commands and heredoc output targets');
+
+import {activityLocation} from './activity.js';
+const links=command=>expandActions([{id:'p',type:'Bash',command,cwd:'/work',status:'completed'}],[],'/work')
+ .map(({step,event})=>activityLocation(step,event,'/work')?.file).filter(Boolean);
+assert.deepEqual(links('cd project; cat run/{files,hashes.tmp}'),['project/run/files','project/run/hashes.tmp']);
+assert.deepEqual(links('bash -lc "ls -lh data/{blocks,blocks2,v3}/{recipe,pairs}.json"'),[
+ 'data/blocks/recipe.json','data/blocks/pairs.json','data/blocks2/recipe.json','data/blocks2/pairs.json','data/v3/recipe.json','data/v3/pairs.json']);
+assert.deepEqual(links("cat 'report{old,new}.txt'"),['report{old,new}.txt']);
+assert.deepEqual(links("sh -c 'cat data/{a,b}.txt'"),[]);
+assert.deepEqual(links('cat data/{a,b}.txt > data/{out,log}'),['data/a.txt','data/b.txt']);
+for(const command of ['ls -la data/*tmp','wc -l run/hash*','cat data/[123].json','cat data/file?.tmp','cat data/{1..10000}.txt','ls a/{a,b,c,d,e,f}/{1,2,3,4,5,6}']){
+ const row=rowsFor(command);
+ assert.deepEqual(links(command),[],command);
+ assert.equal(row.length,1,command);
+ assert.equal(row[0].kind,'search',command);
+ assert.equal(row[0].raw,command);
+}
+assert.deepEqual(links('cd data*; cat x.txt'),[]);
+assert.deepEqual(links('cat src/input.py|head -n 3 > summary.txt'),['src/input.py','summary.txt']);
+const head=rowsFor('cat src/input.py|head -n 3')[0];
+assert.deepEqual([head.kind,head.path,head.start,head.end],['read','src/input.py',1,3]);
+assert.deepEqual(links("cat 'a|b.txt'|head -c 10"),['a|b.txt']);
+assert.deepEqual(links('cat src/input.py|grep x|head -n 3'),['src/input.py']);
+assert.equal(rowsFor('cat src/input.py|grep x|head -n 3')[0].start,undefined);
+assert.deepEqual(links('cat src/input.py 2>/dev/null|head'),['src/input.py']);
+assert.deepEqual(rowsFor('cat src/*.py',{actions:[{type:'read',path:'src/a.py',start:8,end:15}]})[0],
+ {kind:'read',path:'src/a.py',cwd:'/work',start:8,end:15});
+const numbered=rowsFor("nl -ba 'a b.py'|sed -n '5,23p'")[0];
+assert.deepEqual([numbered.path,numbered.start,numbered.end],['a b.py',5,23]);
+const remotePipe="ssh demo 'cd src; cat data/v3/recipe.json|head -n 9'";
+assert.deepEqual(links(remotePipe),[]);
+const nested=rowsFor(remotePipe)[0];
+assert.deepEqual([nested.kind,nested.remoteHost,nested.cwd,nested.path,nested.start,nested.end],['read','demo','src','data/v3/recipe.json',1,9]);
+assert.deepEqual(links("cat 'a && b.py' | sed -n '2,6p'"),['a && b.py']);
+assert.deepEqual(links("cat script.py|head -n 1; wc -l *.tmp; ls {one,two}.txt"),['script.py','one.txt','two.txt']);
+const combined='cat src/input.py|head -n 5 > out.txt';
+const raw=expandActions([{id:'p',type:'commandExecution',command:combined,status:'completed',output:'text'}],[],'/work');
+assert.equal(raw.at(-1).event.fullCommand,combined);
+assert.equal(raw.at(-1).event.output,'text');
+console.log('PASS bounded Bash paths, pattern labels, pipes, redirects and remote scopes');
+
+const polling='cd tools; for i in $(seq 1 10); do tmux has-session -t upload && sleep 2; done';
+assert.equal(rowsFor(polling,{status:'inProgress'})[0].target,'tmux · upload 세션 확인');
+assert.match(rowsFor('cd data; for x in a b; do test -f "$x" && echo found; done')[0].target,/for x/);

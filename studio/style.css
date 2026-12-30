@@ -2152,7 +2152,6 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents a.pythonFile::before {margin-right:4px}
 #agents .events {font:var(--studio-chat-size,13px)/1.5 var(--studio-chat-font,'Segoe UI',sans-serif);color:var(--muted-action);margin:0 0 6px}
 #agents .events summary {min-height:27px;padding:3px 0;cursor:pointer}
-#agents .events>summary {display:flex;gap:5px}
 #agents .events .eventTime,#agents .events .eventCount,#agents .events .eventTarget {font-size:inherit;color:inherit;font-weight:400}
 #agents .events button.eventTarget {color:var(--chat-link);font-weight:500;cursor:pointer}
 #agents .events button.eventTarget:is(:hover,:focus-visible){color:var(--studio-textLink-activeForeground,var(--chat-link));text-decoration:underline;text-underline-offset:2px}
@@ -2162,7 +2161,6 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents .extraRanges button.eventLines:hover {text-decoration:underline;color:var(--chat-link)}
 #agents .events span.eventTarget.pythonFile{font-weight:400}
 #agents .events .eventError {color:var(--minus);white-space:nowrap}
-#agents .events>summary .eventError {order:6;margin-left:auto}
 #agents .events details {padding-left:12px}
 #agents .events .eventVerb {white-space:nowrap}
 #agents .events pre.codePatch {padding:0;white-space:pre;max-height:245px}
@@ -2557,7 +2555,7 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 .projectPane .projectSessionInfo .railTitle {display:block;max-width:100%}
 
 #decision textarea {min-height:90px;max-height:40vh;resize:vertical}
-#agents .events.singleLive[open]>summary,#agents .events.singleLive .eventList[open]>summary {display:none}
+#agents .events.singleLive .eventList[open]>summary {display:none}
 #agents .events.singleLive .eventList {padding-left:0}
 #agents .runStatus {
  display:flex;align-items:center;gap:7px;flex:none;height:26px;min-width:0;margin:0 13px;
@@ -2774,3 +2772,87 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 	font-family:var(--studio-editor-font-family,Consolas,monospace)
 }
 #agents .turn .body .chatCode pre {font-size:var(--studio-editor-font-size,13px)}
+
+/* Keep one activity disclosure between successive messages. */
+#agents .events {
+	--activity-text: color-mix(in srgb, var(--studio-ink) 78%, var(--transcript));
+	margin: 6px 0 10px;
+	color: var(--activity-text);
+	font-size: .96em;
+}
+#agents .events .eventList {padding:0;min-width:0}
+#agents .events .eventList>summary {
+	display:flex; gap:8px; min-height:27px; padding:1px 4px;
+	font-size:12px; white-space:nowrap; border-radius:5px;
+	font-variant-numeric:tabular-nums;
+}
+#agents .events .eventList>summary:hover,
+#agents .events [data-action]>summary:hover {background:var(--studio-hover)}
+#agents .events .eventList>summary>svg {order:-1;flex:none;width:12px;height:12px}
+#agents .events .eventTime {color:var(--studio-ink);flex:none;font-weight:500}
+#agents .eventList :is(.eventCount,.eventFileHint) {white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#agents .eventList .eventFileHint {margin-left:auto;max-width:36%;color:var(--chat-link)}
+#agents .eventList[open] .eventFileHint {display:none}
+#agents .events .eventList>summary :is(.eventError,.eventDenied) {flex:none;margin-left:auto}
+#agents .events .eventList>[data-action] {
+	margin-left:9px;
+	padding-left:8px; border-left:1px solid var(--chat-edge);
+}
+#agents .events .eventList>[data-action]>summary {
+	box-sizing:border-box;
+	min-width:0; padding:2px 4px; min-height:26px; gap:6px; border-radius:4px;
+}
+#agents .events .eventList>[data-action]>summary>svg {margin-left:auto;flex:none;opacity:.58}
+#agents .events.singleLive .eventList>[data-action] {margin:0;padding-left:0;border:0}
+#agents .events .eventCwd,#agents .events .eventFolder {color:var(--muted-action);min-width:0}
+#agents .events .eventDirectory {direction:rtl;text-align:right;unicode-bidi:isolate}
+#agents .events button.eventTarget {font-weight:450;flex-shrink:1;min-width:0;max-width:100%}
+#agents .events .eventLive {color:var(--chat-link)}
+#agents .events .eventLive:not(.verified)::before {
+	content:"";width:6px;height:6px;flex:none;border-radius:50%;
+	background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 12%,transparent);
+}
+#agents #place[data-host]::before {
+	content:attr(data-host);display:inline-block;max-width:32%;margin-right:8px;padding:1px 5px;vertical-align:middle;
+	color:var(--chat-link);background:color-mix(in srgb,var(--chat-link) 10%,transparent);
+	border-radius:4px;font-size:11px;overflow:hidden;text-overflow:ellipsis;
+}
+#agents #place[data-host] svg {display:none}
+#agents .events [data-kind=edit] .eventVerb {color:var(--studio-gitDecoration-addedResourceForeground,var(--activity-text))}
+#agents .events [data-action]:has(>summary .eventLive) {border-left-color:var(--chat-link)}
+#agents .events .eventList>[data-action][open]>summary {background:color-mix(in srgb, var(--studio-ink) 5%, transparent)}
+#agents .events pre {padding:9px 11px; line-height:1.56; border-radius:6px; border:1px solid var(--chat-edge);font-size:12px}
+#agents .events .eventOutput {max-height:min(26vh,220px)}
+#agents .turn .body {overflow-wrap:anywhere;word-break:keep-all;line-height:1.68}
+#agents .turn .body :is(pre,.katex,.chatCode){word-break:normal}
+#agents .turn .body p {margin:7px 0}
+#agents .turn .body li+li {margin-top:3px}
+#agents .turn .body :not(pre)>code {border-radius:4px}
+#agents .answerActions {gap:2px;align-items:center}
+#agents .answerActions time {font:11px/1.4 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;color:var(--muted-action);margin-right:5px}
+#agents .edits {border-radius:9px}
+#agents .edits>summary {font-size:12.5px;background:color-mix(in srgb,var(--studio-ink) 2%,transparent)}
+#agents .edits .reviewButton {font:12px/1.45 'Segoe UI','Malgun Gothic',sans-serif;border-radius:5px;padding:2px 7px}
+#agents .edits[open]>summary .reviewButton {display:none}
+#agents #pendingPanel:not([hidden]) {border-bottom:1px solid var(--chat-edge);border-radius:9px;margin-bottom:5px}
+#agents #pendingBar {min-height:26px;padding:2px 7px;gap:3px}
+#agents #pendingBar #pendingToggle {font-size:12px;min-width:0;gap:5px}
+#agents #pendingBar #pendingToggle>svg {order:-2}
+#agents #pendingBar #reviewNoun {order:-1;display:inline}
+#agents #pendingBar #reviewCount {color:var(--chat-link);background:color-mix(in srgb,var(--chat-link) 10%,transparent);font-weight:500}
+#agents #pendingBar #acceptAll {border-radius:5px}
+#agents .runStatus {margin-inline:var(--pad);padding-inline:2px;gap:7px;height:25px}
+#agents .runStatus small {min-width:0;flex-shrink:2}
+#agents .runStatus button {font-size:11.5px}
+#agents #compose.responding:has(#draft) {border-radius:11px}
+@container chat (max-width:390px) {
+	#agents .events .eventList>summary {gap:5px}
+	#agents .events .eventFolder,#agents .events .eventDirectory {display:none}
+	#agents .events .eventList>[data-action] {padding-left:5px;margin-left:6px}
+	#agents .events .eventList>[data-action]>summary {padding-inline:2px}
+	#agents #pendingBar #reviewTotals {display:none}
+}
+@container chat (max-width:290px) {
+	#agents #place[data-host]::before {display:none}
+	#agents .events .eventFileHint,#agents #pendingBar #reviewNoun {display:none}
+}

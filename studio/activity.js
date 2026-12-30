@@ -32,7 +32,11 @@ function shell(command, event){
 	const wrapper=line.match(/^(?:\S*\/)?(?:bash|sh|zsh|dash)\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/i);
 	if(wrapper)line=wrapper[2].trim();
 	let cwd=event.cwd;
-	const cd=line.match(/^cd\s+(?:--\s+)?(.+?)\s+&&\s+([\s\S]+)$/);
+	// A loop often contains && inside its body. Don't treat the whole
+	// script up to that operator as a directory and display only the tail.
+	const loop=line.match(/(?:^|[;\n]\s*)(?:for|while|until)\b[\s\S]*?\btmux\s+has(?:-session)?\s+-t\s+['"]?([A-Za-z0-9_.:-]+)(?=['"\s;&|]|$)/);
+	if(loop)return {kind:'run',target:event.description||'tmux · '+loop[1]+' 세션 확인'};
+	const cd=line.match(/^cd\s+(?:--\s+)?([^;&|\n]+?)\s+&&\s+([\s\S]+)$/);
 	if(cd){
 		const dir=words(cd[1])[0];
 		if(!dir)return {kind:'run',target:shorten(line)};
@@ -232,6 +236,22 @@ function aliasPath(path,bindings){
 	const dir=bindings.get(match[1]||match[2]);
 	return dir?dir+path.slice(match[0].length):path;
 }
+// Expand only short, explicit Bash alternatives. Real wildcard matches
+// depend on the remote filesystem; displaying the pattern must not link it.
+const shellPattern=/[*?]|\[[^\[\]]+\]|\{[^{}]*(?:,|\.\.)/;
+function displayPaths(path,word,braces){
+	if(word==="'"+path+"'"||word==='"'+path+'"')return [path];
+	if(!braces||word!==path||path.length>4096||/[*?\[\]$]/.test(path))return;
+	const parts=path.split(/(\{[A-Za-z0-9_./-]+(?:,[A-Za-z0-9_./-]+)+\})/);
+	if(parts.length<3||parts.length>11)return;
+	let paths=[parts[0]];
+	for(let i=1;i<parts.length;i+=2){
+		const choices=parts[i].slice(1,-1).split(',');
+		if(paths.length*choices.length>16)return;
+		paths=paths.flatMap(p=>choices.map(c=>p+c+parts[i+1]));
+	}
+	if(!paths.some(p=>/[{}]/.test(p)))return paths;
+}
 function shellSteps(a,stdin){
 
 	const doc=hereDocs(scriptFor(a.command).trim().replaceAll('\r\n','\n'));
@@ -243,11 +263,12 @@ function shellSteps(a,stdin){
 	if(!parts.length||parts.some(t=>['||','&'].includes(t.op)||t.value?.startsWith('#')))return [];
 	if(parts.some(t=>[';','\n'].includes(t.op))&&parts.some(t=>['if','for','while','case','until'].includes(t.value)))return [];
 	const steps=[],stack=[];
+	const braces=a.type!=='PowerShell'&&!/^(?:\S*\/)?(?:sh|dash)\s+-[a-z]*c\s/.test(a.command);
 	let cwd=a.cwd,segment=[],bindings=new Map();
 	function consume(){
 		if(!segment.length)return;
 		const raw=script.slice(segment[0].start,segment.at(-1).end);
-		const redirects=[],plain=[];
+		const redirects=[],plain=[],operands=segment;
 		let body;
 		for(let j=0;j<segment.length;j++){
 			const t=segment[j];
@@ -260,7 +281,10 @@ function shellSteps(a,stdin){
 		}
 		segment=plain;
 		const pipe=segment.findIndex(t=>t.op==='|');
-		if(pipe>0&&['du','wc','rg','grep'].includes(base(segment[0].value)))segment=segment.slice(0,pipe);
+		// Token boundaries, not whitespace, separate a pipeline. Only infer
+		// line ranges for direct position-preserving readers.
+		const piped=pipe>0&&['du','wc','rg','grep','cat','nl','ls'].includes(base(segment[0].value));
+		if(piped)segment=segment.slice(0,pipe);
 		const argv=segment.map(t=>t.value);
 		const compound=segment.some(t=>t.op);
 		segment=[];
@@ -284,8 +308,23 @@ function shellSteps(a,stdin){
 			return;
 		}
 		const add=step=>{
+			const pattern=step.path&&shellPattern.test(step.path);
+			const original=(pattern||step.path?.startsWith('$'))&&operands.find(t=>t.value===step.path);
+			if(pattern){
+				const word=original&&script.slice(original.start,original.end);
+				const paths=displayPaths(step.path,word,braces&&!step.redirect);
+				if(!paths){
+					const target=step.target?step.target+' in '+step.path:step.path;
+					const kind=step.kind==='edit'?'run':'search';
+					steps.push({kind,target:kind==='run'?shorten(raw):target,pattern:step.path,cwd,raw});
+					return;
+				}
+				if(paths.length>1){
+					for(const path of paths)steps.push({...step,path,cwd,raw});
+					return;
+				}
+			}
 			if(step.path&&step.path.startsWith('$')){
-				const original=plain.find(t=>t.value===step.path);
 				const literal=original&&/^['\\]/.test(script.slice(original.start,original.end));
 				if(!literal)step.path=aliasPath(step.path,bindings);
 				else step.literal=true;
@@ -311,6 +350,23 @@ function shellSteps(a,stdin){
 			const files=pythonFiles(source);
 			if(files.length)files.forEach(add);
 			else add({kind:'run',target:'Python script'});
+			addRedirects();return;
+		}
+		if(piped&&['cat','nl'].includes(cmd)&&args.length){
+			const range={};
+			if(args.length===1&&!shellPattern.test(args[0])&&argv.every(arg=>arg===args[0]||['--','-n','-ba'].includes(arg))){
+				const filter=plain.slice(pipe+1).map(t=>t.value);
+				const head=filter[0]==='head'&&filter.slice(1).join(' ').match(/^(?:-(?:n ?)?|--lines=)(\d+)$/);
+				const sed=filter.length===3&&filter[0]==='sed'&&filter[1]==='-n'&&filter[2]?.match(/^(\d+),(\d+)p$/);
+				if(filter.length===1&&filter[0]==='head')Object.assign(range,{start:1,end:10});
+				if(head&&+head[1]>0)Object.assign(range,{start:1,end:+head[1]});
+				if(sed)Object.assign(range,{start:+sed[1],end:+sed[2]});
+			}
+			for(const path of args)add({kind:'read',path,...range});
+			addRedirects();return;
+		}
+		if(!compound&&cmd==='ls'&&args.length&&!argv.some(arg=>/^(-[ITw]|--(ignore|hide|width|tabsize|format|time-style))$/.test(arg))){
+			for(const path of args)add({kind:'list',path});
 			addRedirects();return;
 		}
 		if(redirects.length&&!['wc','du','rg','grep'].includes(cmd)){
@@ -390,6 +446,11 @@ function splitFileActions(actions){
 function commandSteps(a){
 	if(!['commandExecution','Bash','PowerShell'].includes(a.type))return [];
 	const parsed=a.command?shellSteps(a):[];
+	if(parsed.length===1&&parsed[0].pattern&&!parsed[0].remoteHost&&!failedAction(a)&&
+		Array.isArray(a.actions)&&a.actions.length&&a.actions.length<=32&&
+		a.actions.every(item=>item.type==='read'&&item.path&&!shellPattern.test(item.path))){
+		return a.actions.map(item=>({kind:'read',path:item.path,cwd:parsed[0].cwd,...readRange(item)}));
+	}
 	if(parsed.some(step=>step.kind!=='run'||step.remoteHost)||failedAction(a))return parsed;
 	// Prefer explicit read/search metadata when shell syntax is opaque.
 	const reported=[];
@@ -431,7 +492,7 @@ export function expandActions(actions,changes,root){
 			if(!step.remoteHost&&['read','search'].includes(step.kind)){
 				// A CLI may supply a canonical path even when the command used a variable.
 				const reported=Array.isArray(a.actions)&&a.actions.filter(item=>
-					item.type===step.kind&&typeof item.path==='string'&&!item.path.includes('$')&&
+					item.type===step.kind&&typeof item.path==='string'&&!item.path.includes('$')&&!shellPattern.test(item.path)&&
 					(!step.path||base(item.path)===base(step.path)));
 				if(reported?.length===1&&(!step.path||step.path.startsWith('$')||!multi&&step.kind==='read'))
 					step.path=reported[0].path;
@@ -496,6 +557,8 @@ function relative(path,cwd,root){
 // known suffix only on a click, never by running the command or scanning on render.
 export function activityLocation(step,event,root){
 	if(typeof step.path!=='string'||!step.path||step.remoteHost)return;
+	if((step.raw||event.command)&&shellPattern.test(step.cwd||''))return;
+	if(!step.raw&&event.command&&shellPattern.test(step.path))return;
 	let path=step.path.replaceAll('\\','/');
 	const range=path.match(/(?:#L|:)(\d+)(?::(\d+)|-L?(\d+))?$/i);
 	if(range)path=path.slice(0,-range[0].length);
@@ -525,9 +588,10 @@ export function activityLocation(step,event,root){
 	return {...location,start,end,column};
 }
 function aggregate(items){
-	const names={schedule:'예약 작업',read:'Analyzed file',edit:'Edited file',list:'Explored directory',search:'Searched',run:'Ran command',test:'Ran tests',tool:'Used tool'};
-	const kinds=[...new Set(items.map(a=>a.kind))];
-	return kinds.map((kind,i)=>i?names[kind].toLowerCase():names[kind]).join(', ');
+	const names={read:'분석',edit:'수정',list:'목록',search:'검색',run:'실행',test:'테스트',schedule:'예약',tool:'도구'};
+	const counts=new Map();
+	for(const step of items)counts.set(step.kind,(counts.get(step.kind)||0)+1);
+	return [...counts].map(([kind,count])=>(names[kind]||'도구')+' '+count).join(' · ');
 }
 // Hunk headers include context. Track only contiguous changes on the new
 // side of a file; a deletion has no selectable text in the current editor.
@@ -594,7 +658,7 @@ export function previewCard(parent,files,ui){
 	const {el,icon,lineStats}=ui;
 	const card=el('details','',parent);card.className='edits activityReview';
 	const heading=el('summary','',card);
-	el('span',files.size+' file'+(files.size===1?'':'s')+' changed',heading);
+	el('span','수정 기록 '+files.size+'개',heading);
 	const items=[...files.values()].flat();
 	if(!items.some(a=>a.truncated||a.previewKind)){
 		const count=el('span','',heading);
@@ -602,7 +666,7 @@ export function previewCard(parent,files,ui){
 		count.title='수정 단계별 추가·삭제 줄 수 합계';
 	}
 	icon(heading,'chevron');
-	el('span','Review',heading).className='reviewButton';
+	el('span','변경 보기',heading).className='reviewButton';
 	card.ontoggle=()=>{
 		if(!card.open||card.childElementCount>1)return;
 		for(const [file,changes] of files){
@@ -700,10 +764,9 @@ export function timeline(t,wrap,old,working,ui){
 	events=rows.map(r=>r.event);
 	const steps=rows.map(r=>r.step);
 	const previous=old?.querySelector('.events');
-	const group=el('details','',wrap);
+	if(!events.length)return;
+	const group=el('div','',wrap);
 	group.className='events';
-	group.open=previous?.open??true;
-	const head=el('summary','',group);
 	const failed=failedAction;
 	const denied=events.filter(deniedAction).length;
 	const failures=events.filter(a=>failed(a)&&!(a.status==='interrupted'&&(a.type==='schedule'||a.label==='schedule'))).length-denied;
@@ -712,18 +775,34 @@ export function timeline(t,wrap,old,working,ui){
 	const live=a=>working&&!failed(a)&&!['completed','success','unknown'].includes(a.status);
 	const latestLive=events.findLastIndex(live);
 	const active=steps[latestLive];
-	if(active&&events.length===1&&!waiting)group.classList.add('singleLive');
-	const subject=active?.path?base(active.path):active?.target;
-	const title=waiting?'승인 대기 중':working?(active?labels[active.kind][1]+(subject?' '+shorten(subject):'…'):'Working…'):elapsed>0?'Worked for '+duration(elapsed):'Activity';
-	el('span',title,head).className='eventTime';
-	const nested=el('details','',group);nested.className='eventList';
-	nested.open=previous?.querySelector('.eventList')?.open??(working||events.length<=6||failures&&events.length<=14);
+	// One disclosure per uninterrupted block. The actual running command
+	// appears only in its own row. Keep manual choices across live updates.
+	const nested=el('details','',group);
+	nested.className='eventList';
+	const prior=previous?.querySelector('.eventList');
+	const focused=prior?.querySelector('[data-action][open]')||prior?.matches(':focus-within');
+	const automatic=!!(active||waiting||events.length<=6||failures&&events.length<=14);
+	nested.open=prior?.manual||focused?prior.open:automatic;
+	nested.manual=prior?.manual;
 	const sub=el('summary','',nested);
-	el('span',aggregate(steps.filter((_,i)=>!failed(events[i])&&!live(events[i])&&events[i].status!=='unknown'))||(active?labels[active.kind][1]+'…':'Actions'),sub).className='eventCount';
+	sub.addEventListener('click',()=>{nested.manual=true;});
+	if(events.length===1&&!waiting&&!denied&&!failures&&active)group.classList.add('singleLive');
+	const primary=!wrap.classList.contains('secondaryWork');
+	const title=waiting?'승인 대기 중':!working&&elapsed>0&&primary?'작업 '+duration(elapsed):events.length+'단계';
+	const summary=aggregate(steps);
+	el('span',title,sub).className='eventTime';
+	const counts=el('span',summary,sub);
+	counts.className='eventCount';
+	sub.title=title+' · '+summary;
+	const edited=[...new Set(steps.filter((step,i)=>step.kind==='edit'&&step.path&&!failed(events[i])).map(step=>step.path))];
+	if(edited.length){
+		const hint=el('span',base(edited[0])+(edited.length>1?' +'+(edited.length-1):''),sub);
+		hint.className='eventFileHint';
+		hint.title=edited.join('\n');
+	}
+	if(failures)el('span',failures+' failed',sub).className='eventError';
+	if(denied)el('span','권한 거부 '+denied+'건',sub).className='eventDenied';
 	icon(sub,'chevron');
-	if(failures)el('span',failures+' failed',head).className='eventError';
-	else if(denied)el('span','권한 거부 '+denied+'건',head).className='eventDenied';
-	icon(head,'chevron');
 	const opened=new Map(Array.from(previous?.querySelectorAll('[data-action][open]')||[],node=>[node.dataset.action,node]));
 	events.forEach((a,i)=>{
 		const step=steps[i], [past,present,verb,symbol]=labels[step.kind];
@@ -732,6 +811,7 @@ export function timeline(t,wrap,old,working,ui){
 		// When a finished shell pipeline expands into steps, keep its combined
 		// output open if the reader was watching the single live command.
 		const watching=!!a.fullCommand&&opened.has(String(a.sourceId));
+		row.dataset.kind=step.kind;
 		row.dataset.action=a.id;row.open=watching||opened.has(String(a.id));
 		const summary=el('summary','',row);
 		if(step.kind==='schedule'&&a.status==='interrupted')el('span','예약 중단',summary).className='eventVerb';
@@ -770,9 +850,13 @@ export function timeline(t,wrap,old,working,ui){
 		}
 		const parent=local?.includes('/')?local.slice(0,local.lastIndexOf('/')):'';
 		if(parent&&step.kind!=='search'){
-			const folder=el('span',parent+'/',summary);folder.className='eventFolder';folder.title=local;
+			const folder=el('span',parent.split('/').slice(-2).join('/')+'/',summary);folder.className='eventFolder';folder.title=local;
 		}
-		if(step.kind==='run'&&step.cwd&&step.cwd!==root)el('span',step.cwd,summary).className='eventCwd';
+		if(step.kind==='run'&&step.cwd&&step.cwd!==root&&!step.remoteHost){
+			const cwd=el('span',step.cwd,summary);
+			cwd.className='eventCwd eventDirectory';
+			cwd.title=step.cwd;
+		}
 		if(step.more>0)el('span','+'+step.more,target);
 		if(location){
 			target.type='button';
@@ -811,21 +895,35 @@ export function timeline(t,wrap,old,working,ui){
 				row.ontoggle=()=>{if(row.open)ui.recoverEdits(hint);};
 		}
 		icon(summary,'chevron');
-		const raw=a.command||a.files?.join('\n')||[path,a.pattern].filter(Boolean).join('\n');
-		if(step.kind==='schedule')el('small',running?'CLI가 타이머를 설정했습니다. 대기 중에도 메시지를 대기열에 추가할 수 있습니다.':
-			a.status==='interrupted'?'예약을 기다리는 도중 중지 신호를 받았습니다.':'예약 대기가 끝났습니다.',row);
-		else if(!raw&&!a.output&&!preview)el('small',running?'CLI에서 실행 정보를 기다리고 있습니다.':'이 단계에는 도구 이름만 저장되어 있습니다.',row);
-		if(raw&&(!preview||a.command||failed(a)))el('pre',raw,row);
-		if(a.command&&step.cwd)el('small',step.cwd,row).className='activityDirectory';
-		if(a.fullCommand){
-			const original=el('details','',row);original.className='originalCommand';
-			original.open=watching||!!opened.get(String(a.id))?.querySelector('.originalCommand[open]');
-			el('summary','전체 명령 및 통합 출력',original);
-			el('pre',a.fullCommand,original);
-			if(a.output)el('pre',a.output,original).className='eventOutput';
+		// Compound commands can contribute dozens of rows with the same
+		// large output. Build the text nodes only when the reader asks.
+		function details(){
+			const raw=a.command||a.files?.join('\n')||[path,a.pattern].filter(Boolean).join('\n');
+			if(step.kind==='schedule')el('small',running?'CLI가 타이머를 설정했습니다. 대기 중에도 메시지를 대기열에 추가할 수 있습니다.':
+				a.status==='interrupted'?'예약을 기다리는 도중 중지 신호를 받았습니다.':'예약 대기가 끝났습니다.',row);
+			else if(!raw&&!a.output&&!preview)el('small',running?'CLI에서 실행 정보를 기다리고 있습니다.':'이 단계에는 도구 이름만 저장되어 있습니다.',row);
+			if(raw&&(!preview||a.command||failed(a)))el('pre',raw,row);
+			if(a.command&&step.cwd)el('small',step.cwd,row).className='activityDirectory';
+			if(a.fullCommand){
+				const original=el('details','',row);original.className='originalCommand';
+				original.open=watching||!!opened.get(String(a.id))?.querySelector('.originalCommand[open]');
+				el('summary','전체 명령 및 통합 출력',original);
+				el('pre',a.fullCommand,original);
+				if(a.output)el('pre',a.output,original).className='eventOutput';
+			}
+			if(deniedAction(a))el('small','권한이 거부되어 이 작업을 실행하지 않았습니다.',row).className='eventDenied';
+			else if(a.output&&!a.fullCommand)el('pre',a.output,row).className='eventOutput';
+			if(a.exit!=null)el('span','Exit '+a.exit,row).className='eventExit';
 		}
-		if(deniedAction(a))el('small','권한이 거부되어 이 작업을 실행하지 않았습니다.',row).className='eventDenied';
-		else if(a.output&&!a.fullCommand)el('pre',a.output,row).className='eventOutput';
-		if(a.exit!=null)el('span','Exit '+a.exit,row).className='eventExit';
+		if(running||row.open||failed(a))details();
+		else{
+			const onToggle=row.ontoggle;
+			row.ontoggle=()=>{
+				if(!row.open)return;
+				row.ontoggle=onToggle;
+				details();
+				onToggle?.();
+			};
+		}
 	});
 }

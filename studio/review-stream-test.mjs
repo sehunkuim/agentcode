@@ -93,7 +93,7 @@ try{
   assert.equal(result.missing,0);
   assert(result.drop<=2);
   assert(result.card&&result.heading&&result.panel);
-  assert.match(await card.innerText(),/1 file changed/);
+  assert.match(await card.innerText(),/변경 파일 1개/);
   assert.equal(await card.locator(':scope > summary > svg path').count(),1);
   assert.match(await card.innerText(),/n = 9/);
   await pinned();

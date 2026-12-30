@@ -21,7 +21,7 @@ try{
    if(r.op==='get'){
     socket=ws;
     ws.send(JSON.stringify({history:{agent:'codex',host:'Local',id:'demo',root,turns:[single]}}));
-    ws.send(JSON.stringify({reviews,limit:50,automatic:0}));
+    ws.send(JSON.stringify({reviewSession:'demo',reviews,limit:50,automatic:0}));
    }
    if(r.op==='catalog')ws.send(JSON.stringify({agent:'codex',catalog:{models:[{id:'gpt-5.4',label:'GPT-5.4',selected:true,tiers:[{name:'Fast',id:'fast'}]}]}}));
    if(r.op==='send')throw Error('Unexpected message');

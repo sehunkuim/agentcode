@@ -142,7 +142,7 @@ function worker(host) {
 export const sessions = new Map();
 // Existing requests finish on the transport they started with.
 export function resetWorker(host){workers.delete(host)}
-const safeReads = new Set(['agyReplies', 'info', 'syntax', 'cliStatus', 'findSource', 'stat', 'list', 'read', 'previewImage', 'trees', 'git', 'base', 'patch']);
+const safeReads = new Set(['agyReplies', 'codexReplay', 'info', 'syntax', 'cliStatus', 'findSource', 'stat', 'list', 'read', 'previewImage', 'trees', 'git', 'base', 'patch']);
 export async function files(r) {
 	const existing = workers.get(r.host);
 	// A live SSH transport remains bound to its original machine. Removing an

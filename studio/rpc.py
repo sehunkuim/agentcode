@@ -134,6 +134,19 @@ def codex_explicit(thread):
 				('name','threadName','thread_name','title')) if v),'')
 
 
+def codex_history_answers(turns):
+	# Keep the normal 20k allocation for every turn. Give longer replies
+	# additional space, newest first, without multiplying 256k by 100 turns.
+	extra=1500000
+	for turn in reversed(turns):
+		answer=turn['answer']
+		limit=min(256000,20000+extra)
+		if len(answer)>limit:
+			turn['answer']=answer[:limit]
+			turn['answerClipped']=True
+		extra-=max(0,len(turn['answer'])-20000)
+
+
 def rpc(child, req, emit, cancel):
 	send_lock = threading.Lock()
 	stopped = threading.Event()
@@ -422,13 +435,16 @@ def rpc(child, req, emit, cancel):
 							del activities[next(iter(activities))]
 				if text or answer:
 					turns.append(dict(id=turn['id'],nativeTurn=turn['id'],time=turn.get('startedAtMs') or updated,
-									  prompt='\n'.join(text)[:6000],answer='\n\n'.join(answer)[:20000],
+									  prompt='\n'.join(text)[:6000],answer='\n\n'.join(answer),
 									  changes=[],tools=[],activities=activities,followups=followups,followupPositions=positions,finishedAt=turn.get('completedAtMs')))
-					if len(turns)>20: turns[-21]['activities']={}
+					if len(turns)>20 and turns[-21]['activities']:
+						turns[-21]['activities']={}
+						turns[-21]['activityClipped']=True
 			if query=='files':
 				emit(files=[],edits={t['id']:t['activities'] for t in turns[-20:]})
 			else:
 				name=codex_explicit(thread) or codex_names({ref}).get(ref)
+				codex_history_answers(turns)
 				emit(transcript=turns,nativeTime=updated,nativeTitle=name or None)
 			return 0
 		elif i == 6 and not (primary or query):

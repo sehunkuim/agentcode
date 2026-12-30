@@ -49,6 +49,16 @@ await build({
  nodePaths:[path.resolve('node_modules')], tsconfigRaw:{compilerOptions:{experimentalDecorators:true,useDefineForClassFields:false}},
  loader:{'.ttf':'file','.svg':'dataurl','.png':'dataurl','.woff':'file','.woff2':'file','.wasm':'file','.gif':'dataurl'},
  plugins:[{name:'assets',setup(b){
+  // The workbench probes a default provider before SSH extensions are ready.
+  // An optional warm-up can fail. Let registration continue and keep explicit
+  // account operations on the normal error path.
+  b.onLoad({filter:/[\\/]accounts[\\/]browser[\\/]defaultAccount\.ts$/},({path:file})=>{
+   const source=fs.readFileSync(file,'utf8');
+   const marker='void this.authenticationService.getSessions(provider.id, undefined, {}, true);';
+   if(source.split(marker).length!==2)throw Error('Review default account activation');
+   const warmup=marker.slice(0,-1)+'.catch(error => this.logService.debug("[DefaultAccount] Optional activation failed", error));';
+   return {loader:'ts',resolveDir:path.dirname(file),contents:source.replace(marker,warmup)};
+  });
   // Keep VS Code's connection/replay protocol. In a managed SSH workspace only,
   // render our non-modal status instead of a workbench-wide reload dialog.
   b.onLoad({filter:/[\\/]contrib[\\/]remote[\\/]browser[\\/]remote\.ts$/},({path:file})=>{

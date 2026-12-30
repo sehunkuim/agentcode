@@ -306,7 +306,110 @@ def agy_replies(r):
     return dict(result,replies=replies,positions=positions)
 
 
+def codex_replay(r):
+    """Read public completed items from one native rollout. Never resume a CLI."""
+    import datetime, shlex
+    def valid(value):
+        return isinstance(value,str) and re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}',value)
+    ref,account,turns=r.get('ref'),r.get('account'),r.get('turns')
+    if r.get('bot') or not valid(ref) or not isinstance(turns,list) or not 1<=len(turns)<=24 or not all(map(valid,turns)):return {}
+    if not isinstance(r.get('root'),str) or not r['root']:return {}
+    profile=['.codex']
+    if account is not None:
+        if not valid(account) or not isinstance(r.get('host'),str):return {}
+        host=base64.urlsafe_b64encode(r['host'].encode()).decode().rstrip('=')
+        profile=['.agentcode','accounts','host-'+host,'codex',account]
+    # UUIDv7 names encode creation time. Check adjacent dates for timezone
+    # differences, avoiding an unbounded walk of the user's session library.
+    if ref[14]!='7':return {}
+    try:
+        date=datetime.datetime.fromtimestamp(int(ref[:13].replace('-',''),16)/1000,datetime.timezone.utc).date()
+        root=Path(r['root']).expanduser().resolve(strict=True)
+        for offset in (0,-1,1):
+            day=date+datetime.timedelta(days=offset)
+            folder=Path.home()
+            for name in (*profile,'sessions',*day.strftime('%Y/%m/%d').split('/')):
+                folder=folder/name
+                if folder.is_symlink() or not folder.is_dir():break
+            else:
+                path=next(folder.glob('rollout-*-'+ref+'.jsonl'),None)
+                if path and not path.is_symlink() and path.is_file() and path.stat().st_nlink==1:
+                    with path.open('rb') as stream:
+                        return codex_completed(stream,root,ref,set(turns),shlex.join)
+    except (OSError,OverflowError,ValueError,RuntimeError):pass
+    return {}
+
+
+def codex_completed(stream,root,ref,requested,join):
+    first=json.loads(stream.readline(1024*1024))
+    if not isinstance(first,dict) or first.get('type')!='session_meta':return {}
+    meta=first.get('payload')
+    if not isinstance(meta,dict) or meta.get('id')!=ref or not isinstance(meta.get('cwd'),str):return {}
+    if not meta['cwd'] or not Path(meta['cwd']).is_absolute() or Path(meta['cwd']).resolve(strict=True)!=root:return {}
+    # Ignore a partial first turn if only the tail fits. Per-item bounds also
+    # prevent large tool transcripts or inline attachments from flooding the UI.
+    size=os.fstat(stream.fileno()).st_size
+    start=max(stream.tell(),size-16*1024*1024)
+    if start>stream.tell():
+        stream.seek(start-1)
+        while stream.tell()<size and not stream.readline(min(size-stream.tell(),1024*1024)).endswith(b'\n'):
+            pass
+    rows={}
+    budget=2*1024*1024
+    while stream.tell()<size:
+        raw=stream.readline(min(size-stream.tell(),1024*1024))
+        if not raw.endswith(b'\n'):
+            while raw and not raw.endswith(b'\n') and stream.tell()<size:
+                raw=stream.readline(min(size-stream.tell(),1024*1024))
+            continue
+        if b'event_msg' not in raw:continue
+        try:record=json.loads(raw)
+        except ValueError:continue
+        if not isinstance(record,dict) or record.get('type')!='event_msg':continue
+        event=record.get('payload')
+        if not isinstance(event,dict) or event.get('type')!='item_completed' or event.get('thread_id')!=ref:continue
+        tid,item=event.get('turn_id'),event.get('item')
+        if not isinstance(tid,str) or tid not in requested or not isinstance(item,dict):continue
+        kind,uid=item.get('type'),item.get('id')
+        if kind=='UserMessage':rows.setdefault(tid,dict(text=[],offset=0,edits={},seen=set()))
+        row=rows.get(tid)
+        if not row or not isinstance(uid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,180}',uid) or uid in row['seen']:continue
+        if kind=='AgentMessage' and isinstance(item.get('content'),list):
+            text=''.join(c['text'] for c in item['content'] if isinstance(c,dict) and c.get('type')=='Text' and isinstance(c.get('text'),str))
+            if not text:continue
+            row['offset']+=len(text.encode('utf-16-le',errors='surrogatepass'))//2+(2 if row['text'] else 0)
+            if row['offset']>256000:rows.pop(tid);requested.discard(tid);continue
+            row['text'].append(text)
+        elif kind=='CommandExecution' and len(row['edits'])<300 and budget>0:
+            args=item.get('command')
+            if not isinstance(args,list) or not args or not all(isinstance(v,str) for v in args):continue
+            status=item.get('status')
+            if status not in ('completed','failed','declined','interrupted'):continue
+            command=join(args)[:24000]
+            output=item.get('aggregated_output')
+            if not isinstance(output,str):output=''
+            parsed=item.get('parsed_cmd')
+            actions=[{k:a[k][:1024] for k in ('type','path','name','query') if isinstance(a.get(k),str)}
+                     for a in parsed[:12] if isinstance(a,dict)] if isinstance(parsed,list) else []
+            for action in actions:
+                if action.get('type')=='list_files':action['type']='listFiles'
+            entry=dict(id=uid,type='commandExecution',command=command,label=command[:1800],status=status,
+                       cwd=item['cwd'][:1024] if isinstance(item.get('cwd'),str) else '',
+                       actions=actions,textOffset=row['offset'],order=len(row['seen']),
+                       output=output if len(output)<=3200 else output[:1600]+'\n…\n'+output[-1600:])
+            if type(item.get('exit_code')) is int:entry['exit']=item['exit_code']
+            if output and status=='completed' and 'tokens truncated' not in output:
+                entry['outputLines']=output.count('\n')+int(not output.endswith('\n'))
+            budget-=len(json.dumps(entry))
+            row['edits'][uid]=entry
+        else:continue
+        row['seen'].add(uid)
+    return dict(edits={k:r['edits'] for k,r in rows.items() if r['edits']},
+                replies={k:'\n\n'.join(r['text']) for k,r in rows.items() if r['text']})
+
+
 def dispatch(r):
+    if r['op']=='codexReplay':return codex_replay(r)
     if r['op']=='agyReplies':return agy_replies(r)
     if r['op']=='botBase': return bot_base(r['host']!='Local')
     root = Path(r['root']).expanduser().resolve(strict=True)

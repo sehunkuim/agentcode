@@ -26,6 +26,14 @@ A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local f
 
 Click a filename in **Analyzed** or **Searched** to open the file at the recorded line. Click the action label to expand the command. Use `/theme` for the editor, SSH sidebar and both chats. Set `chat.fontFamily` and `chat.fontSize` to adjust chat text.
 
+## Inspect work and review changes
+
+[Open the SSH chat example](docs/images/chat-activity.png) (Korean interface, sample data).
+
+Expand a finished group to inspect commands and output in order. Click a file with a line range to select those lines in the editor. The change card belongs to one reply. The pending review bar covers the current session.
+
+For some older conversations, AgentCode reads matching CLI logs for the same workspace and account to fill gaps. It never replays commands. Deleted logs or entries outside the read window may leave gaps.
+
 ## Commands, skills, MCP and plugins
 
 Type `/` to browse commands and skills together. Use the arrow keys to select, Tab to complete, and Esc to dismiss. Open `/help` for aliases and arguments. Use `/skills` to filter by source or `/skills new` to create a project skill. Selecting a skill inserts its CLI syntax so you can add instructions before sending. [Command guide and screenshots in Korean](docs/COMMANDS.md)

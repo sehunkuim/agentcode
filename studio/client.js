@@ -3442,13 +3442,14 @@ function showEdits(parent, changes, turn, previous) {
 		el('span','',group).className='reviewLabel';
 		el('span','',group).className='lineStats';
 		icon(group,'chevron');
-		el('span','Review',group).className='reviewButton';
+		el('span','변경 보기',group).className='reviewButton';
 		box.open=!!(!multi&&turn===conversation.at(-1)?.id&&changes[0].patch&&changes[0].patch.split('\n',14).length<=13);
 		box.ontoggle=()=>{
 			for(const item of box.querySelectorAll('details[open]'))item.ontoggle();
 		};
 	}
-	group.querySelector('.reviewLabel').textContent=changes.length+(multi?' files changed':' file changed');
+	group.querySelector('.reviewLabel').textContent='변경 파일 '+changes.length+'개';
+	group.title='이 답변에서 변경한 파일과 차이 보기';
 	lineStats(group.querySelector('.lineStats'),changes);
 	const items=new Map([...box.querySelectorAll('details[data-file]')].map(item=>[item.dataset.file,item]));
 	const next=[group];
@@ -3561,6 +3562,8 @@ function mountHistory(){
 		const before=viewport.scrollHeight;
 		const y=viewport.scrollTop;
 		start=Math.max(0,end-12);
+		if(previewSession?.agent==='codex')recoverCodexHistory(conversation.slice(start,end));
+		if(previewSession?.agent==='agy'&&start<conversation.length-24)recoverAgyReplies(true,0,conversation.slice(start,end));
 		const batch=document.createDocumentFragment();
 		for(let i=start;i<end;i++)renderTurn(conversation[i],false,batch);
 		more.after(batch);
@@ -3677,6 +3680,14 @@ function renderTurn(t, working, target=stream) {
 	if (!working && t.answer) {
 		const actions = el('div', '', heading);
 		actions.className = 'answerActions';
+		if(t.finishedAt||t.time){
+			const when=new Date(t.finishedAt||t.time);
+			if(Number.isFinite(when.getTime())){
+				const stamp=el('time',when.toLocaleTimeString('ko-KR',{hour12:false,hour:'2-digit',minute:'2-digit'}),actions);
+				stamp.dateTime=when.toISOString();
+				stamp.title=when.toLocaleString('ko-KR');
+			}
+		}
 		iconAction(actions, 'copy', 'Copy answer', async () => {
 			await navigator.clipboard.writeText(t.answer);
 			notice('Copied');
@@ -3699,7 +3710,7 @@ function renderTurn(t, working, target=stream) {
 	const emptyReply=!answer.trim()&&!working&&!t.stopped;
 	const denied=emptyReply&&Object.values(t.activities||{}).some(deniedAction);
 	const oldEmpty=t.error==='No response received. Check your agent account.';
-	const recoveredError=t.recoveredReply&&(oldEmpty||t.error==='에이전트가 작업 후 최종 답변을 보내지 않았습니다.'||t.error==='에이전트가 빈 응답을 반환했습니다.');
+	const recoveredError=(t.recoveredReply||t.recoveredNative)&&(oldEmpty||t.error==='에이전트가 작업 후 최종 답변을 보내지 않았습니다.'||t.error==='에이전트가 빈 응답을 반환했습니다.');
 	const message=t.stopped?(t.stopReason==='queue'?'다음 메시지를 바로 보내기 위해 이전 요청을 중지했습니다.':
 		t.stopReason==='user'?'중지 요청으로 실행을 종료했습니다.':'중지 신호로 실행이 끝났습니다.'):
 		recoveredError?'':oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
@@ -3728,6 +3739,7 @@ function renderTurn(t, working, target=stream) {
 			draft.focus();
 		},'명령 재시도 없이 답변을 요청하는 문구를 입력창에 넣습니다.');
 	}else if(message||t.warning&&t.warning!==comparisonWarning)el('div',message||t.warning,wrap).className='warning';
+	if(t.answerClipped)el('small','긴 답변의 일부만 표시됩니다. 전체 내용은 원래 CLI 세션에서 확인하세요.',wrap);
 	if(!working&&t===conversation.at(-1))showComparisonLimit(t.warning===comparisonWarning);
 	if(working&&t.login)el('div','로그인 대기 중…',wrap).className='working';
 	const fallback=previews(t,active.root);
@@ -3755,7 +3767,6 @@ function renderTurn(t, working, target=stream) {
 	(old||wrap).reviewKey=reviewKey;
 }
 function clearMessages() {
-	clearTimeout(turnPaint);
 	clearTimeout(turnPaint);
 	showComparisonLimit(false);
 	for (const body of stream.querySelectorAll('.body,.question')) body.dispose?.();
@@ -3908,6 +3919,70 @@ function reset() {
 	draft.focus();
 }
 let previewSession;
+// Older bridges retained only 30 commands per turn. Import missing IDs
+// from a scoped, read-only log lookup. A current event always owns its status.
+function mergeCodexHistory(t,session){
+	const id=t.nativeTurn;
+	const record=session?.nativeHistory?.get(id);
+	if(!record)return false;
+	const before=visibleAnswer(t);
+	let changed=false;
+	if(record.answer&&record.answer.length>before.length&&record.answer.startsWith(before)&&!t.partial){
+		t.answer=record.answer;
+		t.recoveredNative=true;
+		t.answerClipped=false;
+		changed=true;
+	}
+	if(record.actions){
+		const actions=t.activities??={};
+		for(const a of Object.values(record.actions)){
+			if(!Object.hasOwn(actions,a.id)){
+				actions[a.id]=a;
+				changed=true;
+			}else if(actions[a.id].order==null){
+				actions[a.id].order=a.order;
+				changed=true;
+			}
+		}
+	}
+	return changed;
+}
+async function recoverCodexHistory(rows){
+	const session=previewSession,owner=conversation;
+	if(!connected||session?.agent!=='codex'||session.id!==selected||!session.ref)return;
+	const scope={host:active.host,root:active.root,account:foregroundSession?.account};
+	const current=()=>connected&&session===previewSession&&selected===session.id&&owner===conversation&&
+		scope.host===active.host&&scope.root===active.root&&scope.account===foregroundSession?.account;
+	const targets=rows.filter(t=>{
+		if(!t.nativeTurn||t.login||busy&&t===owner.at(-1))return false;
+		const count=Object.keys(t.activities||{}).length;
+		return count===30||count>=100||t.answerClipped||t.answer?.length>=20000||t.activityClipped||
+			(!count&&t.id===t.nativeTurn)||!visibleAnswer(t).trim()&&!t.stopped;
+	});
+	if(!targets.length)return;
+	session.nativeHistory??=new Map();
+	for(const t of targets)mergeCodexHistory(t,session);
+	const turns=targets.map(t=>t.nativeTurn).filter(id=>!session.nativeHistory.has(id));
+	if(!turns.length)return;
+	try{
+		const {value}=await api('codexReplay',{...scope,ref:session.ref,turns},hostUpgrade||'',AbortSignal.timeout(18000));
+		if(!current()||!value?.edits)return;
+		let updated=false;
+		for(const id of turns){
+			const t=owner.find(row=>row.nativeTurn===id);
+			if(!t||t.login||busy&&t===owner.at(-1))continue;
+			const answer=value.replies?.[id],actions=value.edits[id];
+			if(!answer&&!actions)continue;
+			session.nativeHistory.set(id,{answer,actions});
+			if(!mergeCodexHistory(t,session)||!$('turn-'+t.id))continue;
+			const restore=readingAnchor(t.id);
+			renderTurn(t,false);
+			restore?.();
+			updated=true;
+		}
+		if(updated)scrollEnd();
+	}catch{ /* Preserve the complete live snapshot if native logs are offline. */ }
+}
 // Legacy stream-json used step numbers. ACP replay uses call IDs. If those
 // differ, match only a unique turn and the same ordered operations on that path.
 function applyRecordedEdits(turn,session){
@@ -3992,18 +4067,24 @@ function positionAgyTools(t,positions){
 	}
 	t.replyPositions=positions;
 }
-function recoverAgyReplies(history=false,attempt=0){
+function recoverAgyReplies(history=false,attempt=0,older=null){
 	const session=previewSession;
 	if(!session||session.id!==selected||session.agent!=='agy'||!connected)return;
+	const eligible=t=>t&&!t.login&&t.time&&t.prompt&&(!visibleAnswer(t).trim()||
+		Object.values(t.activities||{}).some(a=>agyStep(a)!=null));
+	// Empty older pages must not cancel the live poll or strand a later page.
+	if(older){
+		older=older.filter(eligible);
+		if(!older.length)return;
+	}
 	if(session.readingReplies){
-		if(history)session.reloadReplies=true;
+		if(older)(session.olderReplies??=[]).push(older);
+		else if(history)session.reloadReplies=true;
 		return;
 	}
 	const owner=conversation,scope={host:active.host,root:active.root,account:foregroundSession?.account};
 	const current=()=>previewSession===session&&selected===session.id&&owner===conversation&&
 		connected&&scope.host===active.host&&scope.root===active.root&&scope.account===foregroundSession?.account;
-	const eligible=t=>t&&!t.login&&t.time&&t.prompt&&(!visibleAnswer(t).trim()||
-		Object.values(t.activities||{}).some(a=>agyStep(a)!=null));
 	const retry=()=>{
 		if(!current()||!busy||!eligible(owner.at(-1))||session.replyTimer)return;
 		session.replyTimer=setTimeout(()=>{
@@ -4014,7 +4095,7 @@ function recoverAgyReplies(history=false,attempt=0){
 		},12000);
 	};
 	const last=owner.at(-1);
-	const activeJob=busy&&liveActivity(last);
+	const activeJob=!older&&busy&&liveActivity(last);
 	const liveStep=activeJob?.type==='commandExecution'?agyStep(activeJob):undefined;
 	if(history){clearTimeout(session.replyTimer);session.replyTimer=null;}
 	else if(!eligible(last))return;
@@ -4025,10 +4106,15 @@ function recoverAgyReplies(history=false,attempt=0){
 		session.checkedTurn=last?.id;
 		retry();return;
 	}
-	session.checkedTurn=last?.id;
-	session.checkedStep=liveStep;
-	const targets=(history?owner.slice(-24):owner.slice(-1)).filter(eligible);
-	if(!targets.length)return;
+	if(!older){
+		session.checkedTurn=last?.id;
+		session.checkedStep=liveStep;
+	}
+	const targets=older||(history?owner.slice(-24):owner.slice(-1)).filter(eligible);
+	if(!targets.length){
+		if(session.olderReplies?.length)recoverAgyReplies(true,0,session.olderReplies.shift());
+		return;
+	}
 	session.readingReplies=true;
 	let lookupFailed=false;
 	void (async()=>{
@@ -4070,11 +4156,13 @@ function recoverAgyReplies(history=false,attempt=0){
 		if(session.reloadReplies&&previewSession===session){
 			session.reloadReplies=false;
 			recoverAgyReplies(true);
+		}else if(current()&&session.olderReplies?.length){
+			recoverAgyReplies(true,0,session.olderReplies.shift());
 		}else if(lookupFailed&&history&&current()&&attempt<2){
 			// A settled turn has no live poll. Retry only the read, never the prompt.
 			session.replyTimer=setTimeout(()=>{
 				session.replyTimer=null;
-				if(current())recoverAgyReplies(true,attempt+1);
+				if(current())recoverAgyReplies(true,attempt+1,older);
 			},attempt?4000:1000);
 		}else retry();
 	});
@@ -4291,11 +4379,13 @@ function updateReviews({ reviews, limit, automatic },switching=false) {
 	if(checkpoints)drawCheckpoints();
 	$('rejectAll').hidden=!reviews.length||!reviews.every(reversible);
 	$('rejectAll').title='모든 변경을 편집기에서 복원';
-	$('reviewNoun').textContent=reviews.length===1?'file changed':'files changed';
+	$('reviewNoun').textContent='검토 대기';
+	$('pendingToggle').title='이 세션에서 아직 승인하지 않은 변경 파일 '+reviews.length+'개';
+	$('pendingToggle').setAttribute('aria-label',$('pendingToggle').title);
 	$('reviewCount').textContent = String(reviews.length);
 	lineStats($('reviewTotals'), reviews);
 	$('reviewCount').title =
-		'전체 작업공간에서 최근 ' +
+		'이 대화에서 최근 ' +
 		limit +
 		'개 파일까지 유지합니다. 초과 시 가장 오래된 변경부터 자동 승인합니다.';
 	$('pendingPanel').hidden = !reviews.length;
@@ -4975,6 +5065,8 @@ function drawRail(){
 	const activeFolder=data.folders.find(f=>f.id===id);
 	const label=$('place');
 	label.classList.toggle('sessionTitle',!!customName);
+	if(active.host!=='Local'&&(customName||activeFolder))label.dataset.host=active.host;
+	else delete label.dataset.host;
 	label.lastChild.textContent=customName||activeFolder?.name||active.host+'  /  '+basename(active.root);
 	label.title=[customName,activeFolder?.name,active.host,active.root].filter(Boolean).join(' · ');
 	const welcome=$('welcome')?.querySelector('p');
@@ -5667,6 +5759,7 @@ function connect() {
 			showRecovery(s);
 			conversation = s.turns;
 			if(s.agent==='agy')recoverAgyReplies(true);
+			if(s.agent==='codex')recoverCodexHistory(conversation.slice(-16));
 			syncLegacyReviews();
 			if(conversation.length===1&&!conversation[0].login)
 				watchFirstTitle(s,!busy);
@@ -5694,7 +5787,10 @@ function connect() {
 		}
 		rememberPositions(t,prev);
 		if(t.recoveredReply)positionAgyTools(t,prev.replyPositions);
-		if(previewSession?.id===selected)applyRecordedEdits(t,previewSession);
+		if(previewSession?.id===selected){
+			applyRecordedEdits(t,previewSession);
+			if(!msg.session.running)mergeCodexHistory(t,previewSession);
+		}
 		const wasBusy=busy;
 		busy = msg.session.running;
 		showRecovery(msg.session);
@@ -5710,6 +5806,7 @@ function connect() {
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
 		if(msg.session.agent==='agy')recoverAgyReplies(!busy);
+		if(msg.session.agent==='codex'&&!busy)recoverCodexHistory([t]);
 		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
 		const changed = !!(t.changes.length||prev?.changes?.length) && JSON.stringify(t.changes) !== JSON.stringify(prev?.changes);
 		if (changed || !busy) {
