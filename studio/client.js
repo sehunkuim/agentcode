@@ -1,3 +1,4 @@
+import '/out/browser-preview.js';
 import {canSuggest,byToken,visibleCommands,createCommandMenu,skillManager,skillToken} from '/out/slash-menu.js';
 import {addonManager,request as addonRequest} from '/out/addon-manager.js';
 import {installSshOrder} from '/out/ssh-order.js';
@@ -124,6 +125,10 @@ if(location.port==='4173'&&(profileChat===undefined||window.top.agentcodeNativeZ
 	}catch{ /* Existing hosts remain usable while starting the companion. */ }
 }
 extensions.push({ extensionPath: '../out/remote-ssh', packageJSON: await fetch('/out/remote-ssh/package.json').then(r => r.json()) });
+try{
+	const manifest=await fetch('/out/document-preview/package.json');
+	if(manifest.ok)extensions.push({extensionPath:'../out/document-preview',packageJSON:await manifest.json()});
+}catch{ /* Older installations can still open the workbench during an upgrade. */ }
 $('vscode-workbench-builtin-extensions').dataset.settings = JSON.stringify(extensions);
 const local = { host: 'Local', root };
 // Older versions saved the bot folder as the last SSH folder. Recover the
@@ -3212,7 +3217,7 @@ async function localImage(src) {
 			send({ op: 'previewImage', image: name, requestId });
 		});
 	}
-	const bytes = Uint8Array.fromBase64(encoded);
+	const bytes = Uint8Array.fromBase64?Uint8Array.fromBase64(encoded):Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
 	const type =
 		bytes[0] === 137
 			? 'png'
@@ -6278,9 +6283,13 @@ function clearImages() {
 	uploads = [];
 	$('attachments').replaceChildren();
 }
+function isUploadImage(file){
+	return /^image\/(?:png|jpe?g|gif|webp)$/i.test(file.type) ||
+		(!file.type||file.type==='application/octet-stream')&&/\.(png|jpe?g|gif|webp)$/i.test(file.name);
+}
 function image(file) {
 	if (
-		!/^image\/(?:png|jpeg|gif|webp)$/i.test(file.type) ||
+		!isUploadImage(file) || !file.size ||
 		file.size > 16 * 1024 * 1024 ||
 		uploads.length >= 6
 	)
@@ -6309,17 +6318,31 @@ $('image').onchange = (e) => {
 	Array.from(e.target.files).forEach(image);
 	e.target.value = '';
 };
+function transferFiles(transfer){
+	// Some webviews expose clipboard screenshots only through items.
+	const files=Array.from(transfer?.files||[]);
+	if(files.length)return files;
+	return Array.from(transfer?.items||[]).filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter(Boolean);
+}
 draft.onpaste = (e) => {
-	if (e.clipboardData.files.length) {
-		e.preventDefault();
-		Array.from(e.clipboardData.files).forEach(image);
-	}
+	const files=transferFiles(e.clipboardData);
+	if(!files.length||!files.some(isUploadImage)&&e.clipboardData.getData('text/plain'))return;
+	e.preventDefault();
+	files.forEach(image);
 };
 $('agents').ondragover = (e) => e.preventDefault();
 $('agents').ondrop = (e) => {
 	e.preventDefault();
-	Array.from(e.dataTransfer.files).forEach(image);
+	transferFiles(e.dataTransfer).forEach(image);
 };
+async function uploadBytes(file){
+	const bytes=new Uint8Array(await file.arrayBuffer());
+	if(bytes.toBase64)return bytes.toBase64();
+	// Older embedded Chromium versions predate the typed-array base64 API.
+	let binary='';
+	for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+	return btoa(binary);
+}
 function signIn(device=false,target){
 	if($('decision'))return;
 	const provider=target?.provider??agent.value,claude=provider==='claude',agy=provider==='agy',paste=claude||agy,scope=target??shelf.scope();
@@ -6507,11 +6530,25 @@ async function submit(action,regenerate,now=false) {
 				context.path +
 				(context.selection ? ' (lines ' + context.start + '–' + context.end + ')\n' + context.selection : '')
 			: '';
-		if(!action&&!regenerate)for(const {file} of attaching){
-			images.push(await call('image',{data:new Uint8Array(await file.arrayBuffer()).toBase64()}));
+		// A paste can take several seconds over SSH. Never finish an old
+		// upload in a different host, account or conversation.
+		const workspace={host:active.host,root:active.root},scope=suffix();
+		function checkDestination(){
+			if(owner!==chat||!connected||selected!==session||agent.value!==provider||suffix()!==scope||
+				workspace.host!==active.host||workspace.root!==active.root)throw Error('대화가 바뀌어 전송하지 않았습니다.');
+			if(!action&&!regenerate&&attaching.some(item=>!uploads.includes(item)))
+				throw Error('첨부 파일이 변경되어 전송을 취소했습니다.');
 		}
+		if(!action&&!regenerate)for(const {file} of attaching){
+			const data=await uploadBytes(file);
+			checkDestination();
+			const {value}=await api('image',{...workspace,data},'',AbortSignal.timeout(65000));
+			if(typeof value!=='string'||!value)throw Error('이미지 업로드에 실패했습니다. 다시 시도해 주세요.');
+			images.push(value);
+		}
+		checkDestination();
 		const botContext=action?undefined:await shelf.context();
-		if(owner!==chat||!connected||selected!==session||agent.value!==provider)throw Error('대화가 바뀌어 전송하지 않았습니다.');
+		checkDestination();
 		const packet={...active,...opts,agent:provider,botContext,images};
 		const message=requestText||'첨부한 이미지를 확인해 줘.';
 		if(enqueue){
@@ -6531,9 +6568,10 @@ async function submit(action,regenerate,now=false) {
 			draft.focus();
 		}
 	} catch (e) {
+		if(owner!==chat||selected!==session)return;
 		pending = false;
 		updateControls();
-		notice(e.message);
+		notice(e.name==='TimeoutError'?'이미지 전송 시간이 초과되었습니다. 연결을 확인한 뒤 다시 보내세요.':e.message);
 	}
 }
 $('compose').onsubmit = (e) => {

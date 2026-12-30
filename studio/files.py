@@ -551,8 +551,9 @@ def dispatch(r):
         return encode(data)
     if op == 'image':
         data=base64.b64decode(r['data'],validate=True)
+        if len(data)>16*1024*1024: raise ValueError('Image exceeds 16 MiB')
         suffix=next((ext for sig,ext in [(b'\x89PNG','png'),(b'\xff\xd8\xff','jpg'),(b'GIF8','gif'),(b'RIFF','webp')] if data.startswith(sig)),None)
-        if not suffix: raise ValueError('PNG, JPEG, GIF or WebP only')
+        if not suffix or suffix=='webp' and data[8:12]!=b'WEBP': raise ValueError('PNG, JPEG, GIF or WebP only')
         media.mkdir(mode=0o700, parents=True, exist_ok=True)
         for old in media.glob('studio-*.*'):
             try:

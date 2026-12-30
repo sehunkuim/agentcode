@@ -1,0 +1,24 @@
+{
+  "name": "document-preview",
+  "publisher": "agentcode",
+  "displayName": "Document Preview",
+  "description": "Read HWPX, DOCX, XLSX and PPTX text and tables in the current workspace.",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.100.0" },
+  "browser": "./extension.js",
+  "extensionKind": ["web"],
+  "capabilities": { "virtualWorkspaces": true, "untrustedWorkspaces": { "supported": true } },
+  "activationEvents": ["onCustomEditor:agentcode.documentPreview"],
+  "contributes": {
+    "customEditors": [{
+      "viewType": "agentcode.documentPreview",
+      "displayName": "Document Preview",
+      "selector": [
+        { "filenamePattern": "*.hwpx" },
+        { "filenamePattern": "*.docx" },
+        { "filenamePattern": "*.xlsx" },
+        { "filenamePattern": "*.pptx" }
+      ]
+    }]
+  }
+}

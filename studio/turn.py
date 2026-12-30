@@ -423,17 +423,18 @@ def installed(agent, exe, profile_home=None):
 				skills=[dict(name=p.parent.name,enabled=True) for root in roots for p in root.glob('*/SKILL.md')])
 
 
-def prepare_attachments(request):
+def prepare_attachments(request, upload_home=None):
 	if request.get('rpc') or request.get('login') or not request.get('acp') and '--output-format' not in request['cmd']:
 		return
 	agy=request.get('agent')=='agy'
 	packet=json.loads(request['input']) if agy and not request.get('acp') else None
 	text=packet['message']['content'] if packet else request['input']
+	media=(upload_home or Path.home())/'.cache'/'vscode-custom-ide'/'attachments'
 	paths=[]
 	for name in request.get('images',[]):
 		p=Path(name)
 		if (not re.fullmatch(r'studio-[\w-]+\.(?:png|jpg|gif|webp)',p.name) or
-			p.parent not in (Path(tempfile.gettempdir()),Path.home()/'.cache'/'vscode-custom-ide'/'attachments')
+			p.parent not in (Path(tempfile.gettempdir()),media)
 			or p.is_symlink() or not p.is_file() or p.stat().st_size > 16*1024*1024 or len(paths)>=6):
 			raise ValueError('Invalid attached image')
 		paths.append(p)
@@ -1582,6 +1583,9 @@ def main():
 		request.update(acp=True,cmd=[args[0],'acp'],input=json.loads(request['input'])['message']['content'])
 	if request.get('rpc') and args[-1:]==['app-server']:
 		args[-1:]=['-c','thread_unload_delay_secs=0','app-server']
+	# The file worker writes under the host user's home. A secondary
+	# Antigravity account changes HOME only for the CLI, not for uploads.
+	upload_home=Path.home()
 	configure_profile(request)
 	os.chdir(request['root'])
 	if request.get('query')=='title':
@@ -1669,7 +1673,11 @@ def main():
 			if tracker: tracker.note_activity(activity)
 			event['activity']=activity
 		emit(**event)
-	prepare_attachments(request)
+	try:
+		prepare_attachments(request,upload_home)
+	except (OSError,ValueError):
+		emit(data=dict(type='error',message='이미지 첨부 파일이 없거나 만료되었습니다. 이미지를 다시 첨부해 주세요.'))
+		sys.exit(1)
 	if (sys.platform=='linux' and request.get('agent')=='agy' and not request.get('query')
 			and not request.get('login') and not request.get('acp') and '--input-format' in request['cmd']
 			and 'stream-json' in request['cmd']):

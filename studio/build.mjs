@@ -5,8 +5,9 @@ process.chdir(import.meta.dirname);
 await import('./build-diagram.mjs');
 const src='dist/compatible/src';
 fs.mkdirSync('dist/out',{recursive:true});
-for(const file of ['slash-menu.js','addon-manager.js','workspace-switch.js','bots.js','chat-layout.js','activity.js','chat-code.js','ssh-login.js','ssh-order.js']) fs.copyFileSync(file,'dist/out/'+file);
+for(const file of ['browser-preview.js','slash-menu.js','addon-manager.js','workspace-switch.js','bots.js','chat-layout.js','activity.js','chat-code.js','ssh-login.js','ssh-order.js']) fs.copyFileSync(file,'dist/out/'+file);
 fs.cpSync('remote-ssh','dist/out/remote-ssh',{recursive:true});
+fs.cpSync('document-preview','dist/out/document-preview',{recursive:true});
 // Ship the terminal's optional addons alongside the workbench for both desktop and web.
 for(const name of fs.readdirSync('node_modules/@xterm').filter(n=>n.startsWith('addon-'))){
  fs.mkdirSync('dist/out/xterm',{recursive:true});
@@ -49,6 +50,14 @@ await build({
  nodePaths:[path.resolve('node_modules')], tsconfigRaw:{compilerOptions:{experimentalDecorators:true,useDefineForClassFields:false}},
  loader:{'.ttf':'file','.svg':'dataurl','.png':'dataurl','.woff':'file','.woff2':'file','.wasm':'file','.gif':'dataurl'},
  plugins:[{name:'assets',setup(b){
+  // Use the same preview implementation for local and SSH Simple Browser hosts.
+  b.onLoad({filter:/[\\/]webview[\\/]browser[\\/]webviewElement\.ts$/},({path:file})=>{
+   const source=fs.readFileSync(file,'utf8');
+   const marker='contents: this._content.html,';
+   if(source.split(marker).length!==2)throw Error('Review browser webview content hook');
+   const content="contents: this.extension?.id.value === 'vscode.simple-browser' ? ((globalThis as any).agentcodeBrowserContent?.(this._content.html, this) ?? this._content.html) : this._content.html,";
+   return {loader:'ts',resolveDir:path.dirname(file),contents:source.replace(marker,content)};
+  });
   // The workbench probes a default provider before SSH extensions are ready.
   // An optional warm-up can fail. Let registration continue and keep explicit
   // account operations on the normal error path.

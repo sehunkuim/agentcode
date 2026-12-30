@@ -22,7 +22,9 @@ A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local f
 - Split the chat into two adjustable columns or switch sessions while a reply is streaming. The original task continues in the background. Unsent text and images stay in that pane's memory until the window closes.
 - Press **Enter** to queue a follow-up. **Send now** and **Ctrl+Enter** skip confirmation. If the current turn cannot accept a follow-up, AgentCode stops that turn and sends the selected message first.
 - Review tool activity and changed lines. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
-- Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address.
+- Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address. On Windows, localhost previews use a separate WebView2 profile inside the editor. You may need to sign in again. In the web version, open sites that block embedding in the system browser.
+- Open HWPX, DOCX, XLSX or PPTX files up to 16 MiB from a local or SSH workspace to preview text and tables. The viewer is read-only. It omits embedded media and may omit formulas or change the layout. Encrypted documents and legacy HWP files are unsupported.
+- Paste or drop up to six PNG, JPEG, GIF or WebP images per message, each up to 16 MiB. Switching conversations or accounts during upload cancels the send.
 
 Click a filename in **Analyzed** or **Searched** to open the file at the recorded line. Click the action label to expand the command. Use `/theme` for the editor, SSH sidebar and both chats. Set `chat.fontFamily` and `chat.fontSize` to adjust chat text.
 

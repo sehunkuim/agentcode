@@ -2,9 +2,12 @@ import {chromium} from 'playwright-core';
 import {prepareWorkbench,mockChat} from './test-workbench.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><title>AgentCode test</title><body>Loopback preview works</body></html>');});
+const path='/views/test?id=one&id=two&q=AbC';
+const server=http.createServer((req,res)=>{
+ if(req.url!==path){res.writeHead(404);res.end('Not found');return;}
+ res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><title>AgentCode test</title><body>Loopback preview works</body></html>');});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const url='http://127.0.0.1:'+server.address().port+'/views/test?q=AbC#demo';
+const url='http://127.0.0.1:'+server.address().port+path+'#demo';
 const b=await chromium.launch({channel:'chrome'});
 const p=await b.newPage({viewport:{width:1440,height:870}});
 const errors=[];p.setDefaultTimeout(27000);p.on('pageerror',e=>errors.push(e.message));
@@ -32,8 +35,46 @@ try{
  const frame=p.frames().find(f=>f.url().startsWith(url.split("#")[0]));
  assert(frame,'Loopback web page did not open in the editor');
  assert.equal(await frame.locator('body').innerText(),'Loopback preview works');
- assert.equal(new URL(frame.url()).hash,'#demo');
+ assert.equal(frame.url(),url);
  console.log('PASS actual integrated browser loads loopback content including path, query and hash');
+ // Simulate the WebView2 host without exposing its bridge to the preview.
+ await p.addInitScript(()=>{
+  if(window!==top)return;
+  window.previewCalls=[];
+  window.agentcodeNativeBrowser=true;
+  window.chrome.webview=Object.assign(new EventTarget(),{postMessage(value){
+   if(String(value).startsWith('agentcode.browser|'))window.previewCalls.push(value.split('|'));
+  }});
+ });
+ await p.evaluate(()=>window.commands.executeCommand('workbench.action.closeActiveEditor'));
+ await p.reload();
+ await p.waitForFunction(()=>window.commands?.executeCommand && !!document.querySelector('#draft'));
+ await p.evaluate(url=>window.commands.executeCommand('simpleBrowser.show',url),url);
+ // Locator handlers run during actions. A passive wait alone can leave
+ // the workbench trust prompt in front of the preview after reload.
+ for(let n=0;n<60;n++){
+  await p.locator('#draft').click({trial:true,timeout:3000});
+  if(await p.evaluate(()=>window.previewCalls.some(x=>x[2]==='bounds')))break;
+  await p.waitForTimeout(200);
+ }
+ const calls=await p.evaluate(()=>window.previewCalls);
+ const open=calls.find(x=>x[2]==='open'), bounds=calls.find(x=>x[2]==='bounds');
+ assert.equal(open[3],url);
+ assert.equal(open[1],bounds[1]);
+ const [x,y,right,bottom]=bounds[3].split(',').map(Number);
+ assert(x>0&&y>0&&right>x&&bottom>y&&right<=100000&&bottom<=100000);
+ assert(!p.frames().some(f=>f.url()===url),'desktop preview must not use an iframe');
+ const toolbar=p.frames().find(f=>f.url().includes('/fake.html')&&f.parentFrame()?.url().includes('vscode.simple-browser'));
+ assert(toolbar,'simple browser toolbar');
+ await p.evaluate(()=>document.body.classList.add('workspaceAway'));
+ await p.waitForFunction(()=>window.previewCalls.at(-1)[2]==='hide');
+ await p.evaluate(()=>document.body.classList.remove('workspaceAway'));
+ await p.waitForFunction(()=>window.previewCalls.at(-1)[2]==='bounds');
+ await toolbar.locator('.reload-button').click();
+ await p.waitForFunction(url=>window.previewCalls.some(x=>x[2]==='reload'&&x[3]===url),url);
+ await p.evaluate(()=>window.commands.executeCommand('workbench.action.closeActiveEditor'));
+ await p.waitForFunction(()=>window.previewCalls.some(x=>x[2]==='close'));
+ console.log('PASS isolated desktop browser routing, bounds, reload and disposal');
 }catch(e){
  console.log(errors,p.frames().map(f=>f.url().split('?')[0].slice(0,90)),await p.locator('#popup').textContent(),await p.locator('.tabs-container').first().innerText({timeout:500}).catch(()=>''));
  await p.screenshot({path:'dist/browser-test.png'});throw e;

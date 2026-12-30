@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Reflection;
@@ -36,6 +37,7 @@ class Agentcode : Form {
     const string WatchCaption=@"(() => {
         if (window !== window.top || location.origin !== 'http://127.0.0.1:4173') return;
         window.agentcodeNativeZoom=true;
+        window.agentcodeNativeBrowser=true;
         window.agentcodeWheelLocked=true;
         const rgb = (value, base) => {
             const parts = value.match(/[\d.]+/g)?.map(Number);
@@ -109,10 +111,131 @@ class Agentcode : Form {
         }catch(IOException){}catch(UnauthorizedAccessException){}
         ApplyCaption(0x181818,0xe6e6e6);
     }
+    // A separate top-level WebView keeps the site's frame policy intact.
+    // No IDE scripts, cookies, native messages or host objects in this profile.
+    sealed class Preview {
+        public readonly WebView2 Browser = new WebView2();
+        public string Url;
+        public int[] Area;
+        public bool Ready;
+    }
+    readonly Dictionary<Guid,Preview> previews = new Dictionary<Guid,Preview>();
+    static bool LoopbackPage(string value) {
+        Uri url;
+        if(!Uri.TryCreate(value,UriKind.Absolute,out url) || url.UserInfo.Length!=0 ||
+           (url.Scheme!="http" && url.Scheme!="https"))return false;
+        return url.Host=="127.0.0.1" || url.Host=="localhost" || url.Host=="[::1]";
+    }
+    void PlacePreview(Preview p) {
+        var box=p.Area;
+        if(box==null || !p.Ready || view.Width==0 || view.Height==0){p.Browser.Hide();return;}
+        var bounds=Rectangle.FromLTRB(
+            view.Left+(int)Math.Ceiling(box[0]*view.Width/100000.0),
+            view.Top+(int)Math.Ceiling(box[1]*view.Height/100000.0),
+            view.Left+(int)Math.Floor(box[2]*view.Width/100000.0),
+            view.Top+(int)Math.Floor(box[3]*view.Height/100000.0));
+        if(bounds.Width<10 || bounds.Height<10){p.Browser.Hide();return;}
+        p.Browser.Bounds=bounds;
+        p.Browser.Show();
+        p.Browser.BringToFront();
+    }
+    void ClosePreview(Guid id) {
+        Preview p;
+        if(!previews.TryGetValue(id,out p))return;
+        previews.Remove(id);
+        p.Browser.Dispose();
+    }
+    void ClosePreviews() {
+        foreach(var id in new List<Guid>(previews.Keys))ClosePreview(id);
+    }
+    void SendLocation(Guid id,string url) {
+        if(!view.IsDisposed && view.CoreWebView2!=null)
+            view.CoreWebView2.PostWebMessageAsString("agentcode.browser|"+id+"|"+url);
+    }
+    async void BrowserMessage(string message) {
+        var parts=message.Split(new[]{'|'},4);
+        Guid id;
+        if(parts.Length!=4 || !Guid.TryParseExact(parts[1],"D",out id))return;
+        string action=parts[2], value=parts[3];
+        Preview p;
+        previews.TryGetValue(id,out p);
+        try {
+            if(action=="open" || action=="reload"){
+                if(value.Length>8192 || !LoopbackPage(value))return;
+                if(p!=null){
+                    p.Url=value;
+                    if(!p.Ready)return;
+                    var page=p.Browser.CoreWebView2;
+                    if(action=="reload" && page.Source==value)page.Reload();
+                    else page.Navigate(value);
+                    return;
+                }
+                p=new Preview{Url=value};
+                previews.Add(id,p);
+                var browser=p.Browser;
+                browser.Visible=false;
+                browser.DefaultBackgroundColor=BackColor;
+                Controls.Add(browser);
+                var env=view.CoreWebView2.Environment;
+                var options=env.CreateCoreWebView2ControllerOptions();
+                options.ProfileName="LoopbackPreview";
+                options.IsInPrivateModeEnabled=true;
+                await browser.EnsureCoreWebView2Async(env,options);
+                if(browser.IsDisposed || view.IsDisposed)return;
+                var core=browser.CoreWebView2;
+                core.Settings.IsWebMessageEnabled=false;
+                core.Settings.AreHostObjectsAllowed=false;
+                core.Settings.IsStatusBarEnabled=false;
+                core.NavigationStarting+=(s,a)=>{
+                    if(LoopbackPage(a.Uri))return;
+                    a.Cancel=true;
+                    if(a.IsUserInitiated && !a.IsRedirected)External(a.Uri);
+                };
+                core.NewWindowRequested+=(s,a)=>{
+                    a.Handled=true;
+                    if(a.IsUserInitiated)External(a.Uri);
+                };
+                core.SourceChanged+=(s,a)=>{
+                    if(!browser.IsDisposed && LoopbackPage(core.Source))SendLocation(id,core.Source);
+                };
+                p.Ready=true;
+                core.Navigate(p.Url);
+                PlacePreview(p);
+                return;
+            }
+            if(p==null)return;
+            if(action=="close"){ClosePreview(id);return;}
+            if(action=="hide"){p.Area=null;p.Browser.Hide();return;}
+            if(action=="bounds"){
+                var coords=value.Split(',');
+                if(coords.Length!=4)return;
+                var box=new int[4];
+                for(int i=0;i<4;i++)
+                    if(!Int32.TryParse(coords[i],out box[i]) || box[i]<0 || box[i]>100000)return;
+                p.Area=box;
+                PlacePreview(p);
+                return;
+            }
+            if(!p.Ready)return;
+            var target=p.Browser.CoreWebView2;
+            if(action=="back" && target.CanGoBack)target.GoBack();
+            if(action=="forward" && target.CanGoForward)target.GoForward();
+            if(action=="focus" && p.Browser.Visible)p.Browser.Focus();
+        }catch(Exception){
+            if(p==null || p.Browser.IsDisposed || view.IsDisposed)return;
+            ClosePreview(id);
+            SendLocation(id,"");
+        }
+    }
+
     void CaptionMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e) {
         if(e.Source!=origin+"/")return;
         string message;
         try {message=e.TryGetWebMessageAsString();}catch(ArgumentException){return;}
+        if(message!=null && message.StartsWith("agentcode.browser|",StringComparison.Ordinal)){
+            BrowserMessage(message);
+            return;
+        }
         if(message!=null && message.StartsWith("agentcode.zoom:",StringComparison.Ordinal)){
             int percent;
             if(Int32.TryParse(message.Substring("agentcode.zoom:".Length),out percent) && percent>=50 && percent<=200)
@@ -139,6 +262,8 @@ class Agentcode : Form {
         view.Dock=DockStyle.Fill;
         view.DefaultBackgroundColor=BackColor;
         Controls.Add(view);
+        view.Resize+=(s,a)=>{foreach(var p in previews.Values)PlacePreview(p);};
+        FormClosed+=(s,a)=>ClosePreviews();
         Shown+=Start;
     }
     async Task Backend() {
@@ -177,6 +302,7 @@ class Agentcode : Form {
             core.Settings.AreBrowserAcceleratorKeysEnabled=false;
             core.NavigationStarting+=(s,a)=>{
                 if(!a.Uri.StartsWith(origin+"/",StringComparison.OrdinalIgnoreCase)){a.Cancel=true;External(a.Uri);}
+                else ClosePreviews();
             };
             core.NewWindowRequested+=(s,a)=>{
                 a.Handled=true;

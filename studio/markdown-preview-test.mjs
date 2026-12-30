@@ -85,7 +85,9 @@ try{
  await rendered.locator('strong').filter({hasText:'Bold fixture'}).first().waitFor();
  await rendered.waitForFunction(()=>document.querySelector('img[alt="dot"]')?.naturalWidth===24,null,{timeout:9000});
  fs.writeFileSync(path.join(root,'README.md'),'# Changed fixture\n');
- await rendered.locator('h1').filter({hasText:'Changed fixture'}).waitFor({timeout:9000});
+ // VS Code can replace the inner document on a preview refresh.
+ await view.contentFrame().locator('iframe#active-frame').contentFrame()
+  .locator('h1').filter({hasText:'Changed fixture'}).waitFor({timeout:12000});
  console.log('PASS Markdown preview, relative SVG and live updates');
 }finally{
  await browser.close();
