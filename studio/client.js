@@ -202,7 +202,17 @@ const lastWorkspace = host => {
 	const path=(last&&!isBotHome({host,root:last})?last:null)||recent.find(w=>w.host===host&&!isBotHome(w))?.root;
 	return path ? {host, root: path} : host === 'Local' ? local : null;
 };
-let switchId = 0;
+let switchId = 0, switchRequest;
+let booting=!peer&&!slot.frame, bootChoice, restore;
+function selectOnStartup(host){
+	bootChoice=host;
+	if(restore && host!==restore.workspace.host)restore.controller.abort();
+	for(const row of $('hostList').querySelectorAll('[data-host]')){
+		row.dataset.active=String(row.dataset.host===host);
+	}
+	const label=$('workspaceStartup');
+	if(label)label.textContent=host+' · 작업공간을 여는 중…';
+}
 function el(tag, text, parent, fn) {
 	const node = (parent.ownerDocument||document).createElement(tag);
 	node.textContent = text;
@@ -339,6 +349,8 @@ window.addEventListener('keydown', event => {
 }, true);
 function cancelSwitch() {
 	switchId++;
+	switchRequest?.abort();
+	switchRequest=undefined;
 	pool.cancel();
 	$('targets').removeAttribute('aria-busy');
 	$('switchStatus')?.remove();
@@ -398,9 +410,11 @@ async function loginAndOpen(host,showTrace=false){
 		return connectHost(host);
 	}
 }
-async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
+async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false, prepared) {
 	cancelSwitch();
 	const request = ++switchId;
+	const controller=new AbortController();
+	switchRequest=controller;
 	const valid = () => request === switchId && foreground();
 	botId=botId||historyTarget?.row?.bot||undefined;
 	const previous = pool.find(w,botId);
@@ -414,11 +428,12 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 	},150);
 	try {
 		let entry = previous;
-		const ready = (entry||botId)?null:await Promise.resolve(pool.warming(w)).catch(()=>null);
+		const ready = prepared || ((entry||botId)?null:await Promise.resolve(pool.warming(w)).catch(()=>null));
 		// An older top-level window returns a prepared frame until it reloads.
 		if(ready?.workspace&&ready.api)entry=ready;
 		if(!valid())return;
-		const info = entry ? entry.workspace : ready || (await openSshFolder(w.host,()=>api('info', { ...w, capabilities:true }))).value;
+		const info = entry ? entry.workspace : ready || (await openSshFolder(w.host,()=>api('info',
+			{...w,capabilities:true},'',AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])))).value;
 		if (!valid()) return;
 		w = {host:w.host,root:typeof info === 'string' ? info : info.root};
 		$('popup').close();
@@ -439,6 +454,7 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 	} catch (e) {
 		if (!valid() || e.name === 'AbortError') return;
 		pool.cancel();
+		if(e.name==='TimeoutError')return notice(w.host+' · 폴더 연결 시간이 초과되었습니다. SSH 연결 상태를 확인하세요.');
 		if(!triedLogin&&w.host!=='Local'&&sshAuthFailure(e)){
 			clearTimeout(indicator);
 			$('switchStatus')?.remove();
@@ -456,6 +472,7 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false) {
 	} finally {
 		clearTimeout(indicator);
 		if (request === switchId) {
+			switchRequest=undefined;
 			$('targets').removeAttribute('aria-busy');
 			$('switchStatus')?.remove();
 		}
@@ -903,6 +920,7 @@ function renderTargets() {
 	const list = $('hostList');
 	list.replaceChildren();
 	const plus = button(list, '', () => execute('agentcode.ssh.connect'), 'Remote-SSH: Connect to Host...');
+	plus.disabled=booting;
 	plus.setAttribute('aria-label', plus.title);
 	icon(plus, 'plus');
 	for (const host of sidebarHosts()) {
@@ -910,6 +928,7 @@ function renderTargets() {
 		const title = host === 'Local' ? 'Local folders' : 'SSH  ·  ' + host + '\n' + (lastWorkspace(host)?.root || 'Open Folder...') +
 			(hosts.includes(host) ? '\nRight-click for options' : '\nSSH 설정에서 제거됨 · 열린 작업공간');
 		const b = button(list, '', e => {
+			if(booting)return selectOnStartup(host);
 			if (e.shiftKey || (host === 'Local' && active.host === host && !slot.botId)) choose(host);
 			else connectHost(host);
 		}, title);
@@ -924,16 +943,58 @@ function renderTargets() {
 		if (!slot.botId && host === active.host) b.setAttribute('aria-current', 'location');
 		b.oncontextmenu = e => {
 			e.preventDefault();
-			hostMenu(host);
+			if(!booting)hostMenu(host);
 		};
 	}
 	syncResident();
 }
 $('place').textContent = active.host + '  /  ' + basename(active.root);
 $('place').title = active.root;
-let reviewWrite = false;
+let reviewWrite=false;
+const restoringSSH=booting&&active.host!=='Local';
+installSshOrder($('hostList'));
+if(booting){
+	// The rail only needs the host list, not a running extension host or SSH worker.
+	icon($('toggleTargets'),'collapse');
+	renderTargets();
+}
+if(restoringSSH){
+	const workspace=active,controller=new AbortController();
+	const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]);
+	const panel=el('div',workspace.host+' · SSH 연결 중…',$('editorColumn'));
+	panel.id='workspaceStartup';
+	panel.setAttribute('role','status');
+	// Don't let an unbound composer collect a draft for the wrong workspace.
+	$('agents').inert=true;
+	const chatId=!chatSession.scopedChats?chatSession.chatId:undefined;
+	const result=openSshFolder(workspace.host,()=>api('info',{...workspace,capabilities:true},'',signal))
+		.then(({value})=>({info:value}),error=>({error}));
+	restore={workspace,controller,result,chatId};
+	// Fast hosts can use the main window directly. A slow connection continues
+	// independently while the local editor starts. A native SSH extension host
+	// can also stall, so restore it in its own workspace frame.
+	let timer;
+	const fast=localStorage.getItem(sshExtensionsKey(workspace.host))!=='1'&&await Promise.race([
+		result,new Promise(resolve=>{timer=setTimeout(resolve,350);})
+	]);
+	clearTimeout(timer);
+	if(fast?.info&&!controller.signal.aborted){
+		slot.info=fast.info;
+		restore=undefined;
+	}else{
+		if(!isBotHome(workspace))localStorage.setItem(folderKey(workspace.host),workspace.root);
+		active=slot.workspace=local;
+		delete sessionStorage.workspace;
+		delete chatSession.chatId;
+		$('place').textContent=local.host+'  /  '+basename(local.root);
+		$('place').title=local.root;
+		panel.textContent=(bootChoice||'Local')+' · 작업공간을 여는 중…';
+		renderTargets();
+	}
+}
 try {
-	const info = peer ? {reviewWrite:peer.reviewWrite} : slot.info || await call('info', { capabilities: true });
+	const info = peer ? {reviewWrite:peer.reviewWrite} : slot.info ||
+		(await api('info',{...active,capabilities:true},'',AbortSignal.timeout(3000))).value;
 	reviewWrite = !!info.reviewWrite;
 	if (!peer && !slot.frame && !removedHosts.has(active.host)) {
 		if(active.root==='~'&&info.root){
@@ -942,19 +1003,21 @@ try {
 			$('place').textContent=active.host+'  /  '+basename(active.root);
 			$('place').title=active.root;
 		}
-		localStorage.setItem(folderKey(active.host),active.root);
-		if(!slot.botId)rememberWorkspace(active);
+		if(!restore){
+			localStorage.setItem(folderKey(active.host),active.root);
+			if(!slot.botId)rememberWorkspace(active);
+		}
 	}
 } catch (e) {
+	if(slot.frame){slot.fail(e.message);throw e;}
 	notice(e.message);
-	if (active.host !== 'Local'||active.root!==local.root) {
-		if (slot.frame) { slot.fail(e.message); throw e; }
-		active = slot.workspace = local;
+	if(active.host!=='Local'||active.root!==local.root){
+		active=slot.workspace=local;
 		delete sessionStorage.workspace;
 		delete chatSession.chatId;
 		$('place').textContent=local.host+'  /  '+basename(local.root);
 		$('place').title=local.root;
-		reviewWrite=!!(await call('info',{capabilities:true}).catch(()=>null))?.reviewWrite;
+		reviewWrite=!!(await api('info',{...local,capabilities:true},'',AbortSignal.timeout(2500)).catch(()=>null))?.value?.reviewWrite;
 	}
 }
 let runtime = peer?.runtime || {};
@@ -1075,6 +1138,7 @@ if(!peer){
 // Keep the SSH filesystem and PTY on the selected machine. A desktop host
 // can still install extensions for this device and serve virtual-aware ones.
 // Gate on the bundle's shell isolation to handle older cached workbenches.
+if(restoringSSH)$('workspaceStartup')?.remove();
 const virtualDesktop = !native && active.host!=='Local' && !runtime.sshHost &&
 	Boolean(runtime.remoteAuthority && window.agentcodeSupportsVirtualSshHost);
 window.agentcodeVirtualSsh=virtualDesktop;
@@ -1648,7 +1712,6 @@ for (const id of ['history', 'more', 'attach', 'refresh', 'trees', 'closeChat', 
 icon(closeNotice,'closeChat');
 icon($('toggleTargets'), 'collapse');
 renderTargets();
-installSshOrder($('hostList'));
 icon($('start'), 'plus');
 icon($('pendingToggle'), 'chevron');
 icon($('acceptAll'), 'check');
@@ -6657,6 +6720,53 @@ function startWorkspaceShell(){
 		if(foreground())notice('SSH 터미널을 열 수 없습니다 · '+error.message);
 	});
 }
+async function resumeStartup({workspace,controller,result,chatId}){
+	const banner=el('div','',$('editorColumn'));
+	banner.id='workspaceRecovery';
+	banner.setAttribute('role','status');
+	const label=el('span',workspace.host+' · SSH 연결 중 · 현재 로컬 작업공간',banner);
+	label.title=workspace.root;
+	const retry=button(banner,'다시 연결',async()=>{
+		retry.disabled=true;
+		try{await open(workspace,chatId);}finally{retry.disabled=false;}
+		if(!foreground())banner.remove();
+	});
+	retry.hidden=true;
+	const close=button(banner,'×',()=>{controller.abort();banner.remove();},'닫기');
+	close.setAttribute('aria-label','닫기');
+	let auto=true,opening=false;
+	const listeners=new AbortController();
+	function stopAuto(event){
+		if(!event.isTrusted)return;
+		auto=false;
+		if(opening)cancelSwitch();
+		if(event.target.closest?.('#targets')||event.target===close){
+			controller.abort();
+			banner.remove();
+		}
+	}
+	for(const name of ['pointerdown','keydown','beforeinput']){
+		document.addEventListener(name,stopAuto,{capture:true,signal:listeners.signal});
+	}
+	try{
+		const {info,error}=await result;
+		if(controller.signal.aborted||switchId||!foreground()||removedHosts.has(workspace.host)){
+			banner.remove();
+			return;
+		}
+		if(info&&auto){
+			opening=true;
+			await open(workspace,chatId,null,null,null,false,info);
+			if(!foreground()||controller.signal.aborted){banner.remove();return;}
+		}
+		const why=info&&!auto?'연결 가능':/timeout|timed out/i.test(error?.name+' '+error?.message)?'연결 시간 초과':'연결 실패';
+		label.textContent=workspace.host+' · '+why+' · 현재 로컬 작업공간';
+		retry.textContent=info&&!auto?'열기':'다시 연결';
+		retry.hidden=false;
+	}finally{
+		listeners.abort();
+	}
+}
 function checkSshConfig() {
 	if (foreground() && !document.hidden) syncSshHosts().catch(() => {}); // Retry transient save/rename failures.
 }
@@ -6740,6 +6850,14 @@ slot.finish({
 	}
 });
 if (window === window.top) {
+	booting=false;
+	$('agents').inert=false;
+	renderTargets();
+	const requested=bootChoice;
+	if(requested&&requested!==restore?.workspace.host){
+		if(requested!==active.host)connectHost(requested);
+		else if(requested==='Local')rememberWorkspace(active);
+	}else if(restore)resumeStartup(restore);
 	startWorkspaceShell();
 	// The file service retires idle workers after 90 seconds. One check per
 	// connected host keeps SSH ready even with multiple folders or chat panes.
@@ -6747,7 +6865,7 @@ if (window === window.top) {
 	setInterval(probeHosts,60000);
 	window.addEventListener('online',probeHosts);
 	const queue = [...new Set(hosts)]
-		.filter(host => host !== 'Local' && host !== active.host && !removedHosts.has(host))
+		.filter(host => host !== 'Local' && host !== active.host && host!==restore?.workspace.host && host!==requested && !removedHosts.has(host))
 		.map(host => lastWorkspace(host) || {host, root:'~'});
 	pool.preload(queue, async w =>
 		(await api('info', {...w, capabilities:true}, '', AbortSignal.timeout(20000))).value

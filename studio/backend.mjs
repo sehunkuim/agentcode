@@ -98,6 +98,18 @@ function worker(host) {
 		err = e.message;
 		done();
 	});
+	// On Windows an SSH jump process can retain the stdio pipes after ssh
+	// exits. 'close' then never arrives. Let buffered replies drain briefly.
+	child.once('exit',()=>{
+		if(workers.get(host)===send)workers.delete(host);
+		clearTimeout(idle);
+		setTimeout(()=>{
+			done();
+			child.stdin.destroy();
+			child.stdout.destroy();
+			child.stderr.destroy();
+		},100).unref();
+	});
 	child.on('close', done);
 	child.stdin.on('error', done);
 	if(source)child.stdin.write(source+'\n');
@@ -122,7 +134,11 @@ function worker(host) {
 		clearTimeout(idle);
 		const id = randomUUID();
 		return new Promise((resolve, reject) => {
-			const timeout = setTimeout(() => child.kill(), 60000);
+			const timeout = setTimeout(() => {
+				err='Workspace connection timed out';
+				done();
+				child.kill();
+			},60000);
 			pending.set(id, {
 				resolve: (m) => {
 					clearTimeout(timeout);
