@@ -2694,7 +2694,7 @@ function renderThreads(threads) {
 	for (const t of threads) {
 		const s={...active,...shelf.scope(),agent:'codex',ref:t.id,title:t.title,time:t.time*1000};
 		if(isHiddenSession(data,s))continue;
-		s.title=sessionAlias(data,s)||s.title;
+		s.title=displayTitle(data,s);
 		const line=el('div','',p);
 		line.className='projectChat';
 		historyRow(line, s, () => {
@@ -4039,7 +4039,7 @@ function leaveSession(){
 	else chatDrafts.delete(selected);
 	draft.value='';clearImages();setContext(null);
 	const session=foregroundSession;
-	if(busy&&session?.id===selected&&!backgroundRuns.has(selected))observeSession({...session,firstTurn:conversation.length===1},chat.url);
+	if(busy&&session?.id===selected&&!backgroundRuns.has(selected))observeSession(session,chat.url);
 	foregroundSession=null;
 }
 function resumeDraft(id){
@@ -4108,8 +4108,10 @@ function observeSession(session,url){
 				if(row){
 					row.running=false;
 					if(state.ref)row.ref=state.ref;
-					if(state.nativeTitle)row.nativeTitle=state.nativeTitle;
-					if(session.firstTurn&&!t?.login&&!t?.stopped)watchFirstTitle(row,true);
+					if(state.nativeTitle&&state.nativeTitle!==row.nativeTitle&&state.nativeTitle!==row.title){
+						row.nativeTitle=state.nativeTitle;publishTitle(row,state.nativeTitle);
+					}
+					if(!t?.login&&!t?.stopped)watchSessionTitle(row,true,t?.id);
 					drawRail();historyDraw?.();$('runningChats')?.refresh?.();
 				}
 				if(!t?.stopped&&!t?.login)alertSession();
@@ -4686,9 +4688,10 @@ agent.onchange = () => {
 const remoteThreads=new Map(), loadingThreads=new Map(), unavailableThreads=new Set();
 let historyDraw,openingThread;
 // Look up a single native ID. Don't rescan entire SSH histories on each token.
-const titleJobs=new Map(), firstTitles=new Map();
+const titleJobs=new Map(), titleChecks=new Map();
+const liveTitles=window.top.agentcodeSessionTitles??=new Map();
 const titleKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account||'',s.ref]);
-function readFirstTitle(s,owner){
+function readSessionTitle(s,owner){
 	const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4194':owner.url;
 	return new Promise(resolve=>{
 		const ws=new WebSocket(url);
@@ -4705,42 +4708,98 @@ function readFirstTitle(s,owner){
 		};
 		ws.onmessage=e=>{
 			const msg=JSON.parse(e.data);
-			if(msg.ref===s.ref&&typeof msg.nativeTitle==='string')finish(msg.nativeTitle.trim());
+			if(msg.ref===s.ref&&typeof msg.nativeTitle==='string')finish(msg);
 			else if(msg.error||msg.warning)finish('');
 		};
 	});
 }
-function watchFirstTitle(s,finished){
-	if(!s?.ref||s.bot||!['codex','claude','agy'].includes(s.agent)||key(s)!==key(active))return;
-	const {id,agent:provider,account}=s,owner=chat,prior=titleJobs.get(id);
-	if(prior&&prior.ref===s.ref&&prior.finished===finished&&prior.owner===owner)return;
+// CLI names can arrive well after turn one. Only metadata is requested.
+// All panes share the latest name, scoped to the exact workspace, provider and profile.
+function cacheTitle(s,name){
+	if(!s?.ref||s.bot||typeof name!=='string')return false;
+	name=name.replace(/\s+/g,' ').trim().slice(0,120);
+	const k=titleKey(s);
+	if(!name||liveTitles.get(k)===name)return false;
+	if(!liveTitles.has(k)&&liveTitles.size>=512)liveTitles.delete(liveTitles.keys().next().value);
+	liveTitles.set(k,name);
+	return true;
+}
+function receiveTitle(e){
+	const rows=store.filter(s=>!s.bot&&s.ref&&e.detail.has(titleKey(s)));
+	if(!rows.length)return;
+	const data=readProjects();
+	let changed=false;
+	for(const row of rows)if(indexProject(data,row))changed=true;
+	if(changed)saveProjects(data);else drawRail();
+	historyDraw?.();$('runningChats')?.refresh?.();$('threads')?.refreshNames?.();
+}
+window.top.addEventListener('agentcodeTitleChanged',receiveTitle);
+window.addEventListener('pagehide',()=>window.top.removeEventListener('agentcodeTitleChanged',receiveTitle),{once:true});
+function notifyTitles(keys){
+	if(keys.size)window.top.dispatchEvent(new CustomEvent('agentcodeTitleChanged',{detail:keys}));
+}
+function publishTitle(row,name){
+	if(cacheTitle(row,name))notifyTitles(new Set([titleKey(row)]));
+}
+function sameTitleScope(s,w,provider,account){
+	return s.ref&&!s.bot&&s.agent===provider&&key(s)===key(w)&&(s.account||'')===(account||'');
+}
+function watchSessionTitle(s,finished,turnId,refresh=false){
+	if(!s?.ref||s.bot||!['codex','claude','agy'].includes(s.agent)||key(s)!==key(active)||!connected)return;
+	const {id,agent:provider,account}=s,owner=chat,prior=titleJobs.get(id),k=titleKey(s);
+	if(prior&&prior.key===k&&prior.finished===finished&&prior.owner===owner&&prior.turnId===turnId)return;
+	const last=titleChecks.get(k);
+	if(prior&&refresh)return;
+	if(!prior&&last&&last.finished===finished&&(refresh||last.turnId===turnId)&&Date.now()-last.time<(refresh?15000:45000))return;
 	if(prior)clearTimeout(prior.timer);
 	titleJobs.delete(id);
-	if(cliTitle(s))return;
-	const job={ref:s.ref,finished,owner};
-	const delays=finished?[400,3000,10000,20000]:[2200,9000,20000];
+	const initial=cliTitle(s);
+	const named=!!initial;
+	if(named&&!finished)return;
+	const job={key:k,turnId,finished,owner};
+	// Already named sessions still get one check on completion or re-opening.
+	const recent=last&&last.turnId!==turnId&&Date.now()-last.time<90000;
+	const delays=named||refresh?[550]:recent?(finished?[550,5000]:[6000]):
+		finished?[400,3000,10000,20000,45000]:[2200,9000,20000];
 	function current(){
 		const row=store.find(item=>item.id===id);
 		return titleJobs.get(id)===job&&chat===owner&&connected&&row&&!row.bot&&
-			titleKey(row)===titleKey(s)&&key(row)===key(active)&&!cliTitle(row)&&
+			titleKey(row)===k&&key(row)===key(active)&&
 			(shelf.scope().account||'')===(account||'')&&!shelf.scope().bot?row:null;
 	}
+	function stop(){
+		if(titleJobs.get(id)===job)titleJobs.delete(id);
+	}
 	function next(){
-		if(!delays.length||!current()){
-			if(titleJobs.get(id)===job)titleJobs.delete(id);
-			return;
-		}
+		if(!delays.length||!current())return stop();
 		job.timer=setTimeout(async()=>{
-			if(!current())return next();
-			const name=await readFirstTitle(s,owner).catch(()=>'');
+			const activeRow=current();
+			if(!activeRow||cliTitle(activeRow)!==initial)return stop();
+			if(titleChecks.size>=256)titleChecks.delete(titleChecks.keys().next().value);
+			titleChecks.set(k,{turnId,finished,time:Date.now()});
+			const before=liveTitles.get(k);
+			const peers=provider==='agy'?store.filter(item=>sameTitleScope(item,s,provider,account)&&item.ref!==s.ref)
+				.map(item=>[item.ref,cliTitle(item)]):[];
+			const {nativeTitle:name,nativeTitles}=await readSessionTitle(s,owner).catch(()=>({}));
 			const row=current();
-			if(name&&row){
-				if(firstTitles.size>=256)firstTitles.delete(firstTitles.keys().next().value);
-				firstTitles.set(titleKey(row),name);
-				linkProject({...row,nativeTitle:name});
-				drawRail();historyDraw?.();$('runningChats')?.refresh?.();
-			}else if(row&&finished&&provider!=='agy'&&delays.length===2){
-				// Some versions expose generated names only through thread/list.
+			if(!row)return stop();
+			if(peers.length&&nativeTitles){
+				const priorNames=new Map(peers),changed=new Set();
+				for(const item of store){
+					if(!sameTitleScope(item,s,provider,account)||!priorNames.has(item.ref)||cliTitle(item)!==priorNames.get(item.ref))continue;
+					const next=nativeTitles[item.ref];
+					if(next&&next!==item.title&&cacheTitle(item,next))changed.add(titleKey(item));
+				}
+				notifyTitles(changed);
+			}
+			// A live rename while this request was in flight wins.
+			if(liveTitles.get(k)!==before)return stop();
+			if(name&&name!==row.title){
+				publishTitle(row,name);
+				return stop();
+			}
+			if(finished&&provider!=='agy'&&delays.length===3){
+				// Some versions only publish a name through thread/list.
 				loadRemoteHistory(active,provider);
 			}
 			next();
@@ -4748,6 +4807,12 @@ function watchFirstTitle(s,finished){
 	}
 	titleJobs.set(id,job);next();
 }
+function refreshSelectedTitle(){
+	if(!foreground()||document.hidden||busy||!selected||!conversation.length||conversation.at(-1).login)return;
+	watchSessionTitle(currentSession(),true,conversation.at(-1).id,true);
+}
+window.addEventListener('focus',refreshSelectedTitle);
+document.addEventListener('visibilitychange',refreshSelectedTitle);
 function loadRemoteHistory(w=active,only){
 	if(!connected || shelf.scope().bot)return;
 	if(shelf.scope().account && key(w)!==key(active))return;
@@ -4757,7 +4822,9 @@ function loadRemoteHistory(w=active,only){
 		const source=key(w)+provider;
 		if(loadingThreads.has(source))continue;
 		const token=crypto.randomUUID();
-		loadingThreads.set(source,{token,w,provider});
+		const names=new Map();
+		for(const s of store)if(sameTitleScope(s,w,provider,shelf.scope().account))names.set(s.ref,cliTitle(s));
+		loadingThreads.set(source,{token,w,provider,names});
 		send({op:'threads',...w,agent:provider,historyRequest:token});
 	}
 }
@@ -4765,16 +4832,45 @@ function loadRemoteHistory(w=active,only){
 // separate so resetting a local rename reveals the latest /resume title.
 function cliTitle(s){
 	if(!s?.ref||s.bot)return '';
+	const cached=liveTitles.get(titleKey(s));
+	if(cached)return cached;
 	const result=remoteThreads.get(key(s)+s.agent);
 	if(result&&(s.account||'')===(result.account||'')){
 		const row=result.byRef.get(s.ref);
-		if(row?.title&&row.named!==false)return row.title;
+		if(row?.title&&row.named!==false&&(!s.id||row.title!==s.title))return row.title;
 	}
-	return s.nativeTitle||firstTitles.get(titleKey(s))||'';
+	return s.nativeTitle&&(s.projectCopy||s.nativeTitle!==s.title)?s.nativeTitle:'';
 }
-function rememberThreads(w,agent,threads){
+// Some headless CLI runs only store the prompt. Use a short local label
+// until a real name arrives. Never rewrite the transcript or CLI metadata.
+function provisionalTitle(s){
+	const raw=s?.title||'';
+	if(!raw||s.bot)return raw;
+	const text=raw.trim().split(/\r?\n/).find(Boolean)?.trim()||'';
+	const plain=text.replace(/[!?.~…ㅋㅎㅜㅠ\s👋🙂😊]+$/gu,'').trim();
+	if(/^(?:안녕(?:하세요|하십니까|하세용|하세여)?|ㅎㅇ|하이|반가워(?:요)?|헬로|hi|hello|hey)(?:\s*(?:there|친구|클로드|코덱스|codex|claude|antigravity))?$/iu.test(plain))return '가벼운 인사';
+	if(/^(?:감사(?:합니다|해요)?|고마워(?:요)?|thanks?(?: you)?|thank you)$/i.test(plain))return '감사 인사';
+	const prompt=text.replace(/^(?:혹시\s+|지금\s+|우선\s+|일단\s+|제발\s+)+/u,'')
+		.replace(/[.!?~…\s]+$/u,'').replace(/\s+(?:좀\s*)?(해\s*줘|해주세요|해\s*봐|부탁해요?)$/u,'')
+		.replace(/(수정|정리|분석|구현|설명|점검|추가|확인|개선|비교|검토|최적화|테스트|요약|작성|변경|해결)(?:을|를)?\s*(?:좀\s*)?해\s*(?:줘|주세요|봐|줄래)$/u,'$1')
+		.replace(/\s+(?:좀\s*)?(?:고쳐|고쳐줘|고쳐\s*주세요)$/u,' 수정');
+	return prompt.length>=3&&prompt!==text&&/[가-힣]/u.test(prompt)?prompt:raw;
+}
+function displayTitle(data,s){
+	return sessionAlias(data,s)||cliTitle(s)||provisionalTitle(s);
+}
+function rememberThreads(w,agent,threads,priorNames){
 	const scope=shelf.scope();
 	const byRef=new Map(threads.map(t=>[t.id,t]));
+	const updates=new Set();
+	for(const s of store){
+		if(!sameTitleScope(s,w,agent,scope.account))continue;
+		const t=byRef.get(s.ref);
+		if(!t)continue;
+		const current=cliTitle(s);
+		if(priorNames&&current&&current!==priorNames.get(s.ref))Object.assign(t,{title:current,named:true});
+		else if(t.named&&t.title&&t.title!==s.title&&cacheTitle(s,t.title))updates.add(titleKey(s));
+	}
 	remoteThreads.set(key(w)+agent,{w:{host:w.host,root:w.root},agent,threads,byRef,account:scope.account,loaded:Date.now()});
 	// Update project copies in other SSH views even if this CLI thread has
 	// already been imported into the chat service.
@@ -4783,10 +4879,12 @@ function rememberThreads(w,agent,threads){
 	for(const s of projectCopies(data)){
 		if(!s.ref||s.bot||s.agent!==agent||key(s)!==key(w)||(s.account||'')!==(scope.account||''))continue;
 		const row=byRef.get(s.ref);
+		if(row?.named&&row.title)cacheTitle(s,row.title);
 		if(row&&indexProject(data,{...s,projectCopy:false,title:row.title,time:row.time*1000}))changed=true;
 	}
 	if(changed)saveProjects(data);
-	else if(selected&&key(w)===key(active)&&agent===currentSession()?.agent)drawRail();
+	else if(!updates.size&&selected&&key(w)===key(active)&&agent===currentSession()?.agent)drawRail();
+	notifyTitles(updates);
 }
 function mergedHistory(data,hidden=false,extra=[]){
 	const rows=store.map(s=>({...s}));
@@ -4816,7 +4914,7 @@ function mergedHistory(data,hidden=false,extra=[]){
 		for(const k of keys)seen.add(k);
 	}
 	for(const s of projectCopies(data))if(!projectKeys(s).some(k=>seen.has(k)))rows.push(s);
-	for(const s of rows)s.title=sessionAlias(data,s)||cliTitle(s)||s.title;
+	for(const s of rows)s.title=displayTitle(data,s);
 	return rows.filter(s=>isHiddenSession(data,s)===hidden).sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
 }
 function readRemote(s){
@@ -4851,7 +4949,11 @@ paneHistory[historySide]={scope:historyScope,rows:()=>store,threads:remoteThread
 };
 window.addEventListener('pagehide',()=>{delete paneHistory[historySide]},{once:true});
 function historyPanel() {
+	refreshSelectedTitle();
 	importHistory();
+	// One CLI table lookup updates the known Antigravity sessions together.
+	const agy=store.find(s=>sameTitleScope(s,active,'agy',shelf.scope().account)&&!s.running);
+	if(agy&&currentSession()?.agent!=='agy'&&!shelf.scope().bot)watchSessionTitle(agy,true,undefined,true);
 	showHistory();
 	if(connected){send({op:'list'});loadRemoteHistory();historyDraw?.();}
 	else notice('연결을 복구하는 동안 저장된 목록을 표시합니다.');
@@ -4941,12 +5043,12 @@ function currentSession(){
 	return store.find(s=>s.id===selected)||(recentProjectSession?.id===selected?recentProjectSession:undefined);
 }
 async function renameSession(s){
-	const previous=sessionAlias(readProjects(),s);
+	const dataForRename=readProjects(),previous=sessionAlias(dataForRename,s);
 	const value=await ask('세션 이름 변경','이 기기의 AgentCode에 표시되는 이름입니다. CLI 원본 기록은 유지됩니다.','저장',{
-		input:'세션 이름',initial:previous||cliTitle(s)||s.title||'',limit:120,scope:agents[s.agent]+' · '+s.host+' / '+basename(s.root),
+		input:'세션 이름',initial:displayTitle(dataForRename,s),limit:120,scope:agents[s.agent]+' · '+s.host+' / '+basename(s.root),
 		resetLabel:previous?'원래 이름':undefined
 	});
-	if(value===null||value===previous||(!previous&&value===(cliTitle(s)||s.title)))return;
+	if(value===null||value===previous||(!previous&&value===displayTitle(dataForRename,s)))return;
 	// A running turn can acquire a CLI reference while the dialog is open.
 	const latest=s.id&&store.find(row=>row.id===s.id);
 	const keys=projectKeys(latest?.ref?latest:s);
@@ -5048,7 +5150,7 @@ function projectCopies(data){
 		const id=kind==='chat'?value:meta?.id;
 		result.push({host,root,agent,account:account||undefined,bot:bot||undefined,id,
 			ref:kind==='cli'?value:undefined,native,projectCopy:true,
-			title:meta?.title||basename(root)+' · '+value.slice(0,8),time:meta?.time});
+			nativeTitle:meta?.nativeTitle,title:meta?.title||basename(root)+' · '+value.slice(0,8),time:meta?.time});
 	}
 	return result;
 }
@@ -5058,8 +5160,8 @@ function indexProject(data,s){
 	if(!k)return;
 	data.index??={};
 	const old=data.index[k];
-	const named=cliTitle(s)||(s.ref&&!remoteThreads.get(key(s)+s.agent)?.byRef.has(s.ref)?old?.nativeTitle:undefined);
-	const entry={id:s.id||old?.id,title:(named||s.title)?.slice(0,160)||old?.title,nativeTitle:named||undefined,time:s.time||old?.time};
+	const named=cliTitle(s)||(s.ref?old?.nativeTitle:undefined);
+	const entry={id:s.id||old?.id,title:(named||provisionalTitle(s))?.slice(0,160)||old?.title,nativeTitle:named||undefined,time:s.time||old?.time};
 	if(JSON.stringify(entry)===JSON.stringify(old))return;
 	data.index[k]=entry;
 	return true;
@@ -5291,7 +5393,7 @@ function drawRail(){
 	const data=readProjects();
 	if(draftProject&&!data.folders.some(f=>f.id===draftProject))draftProject='';
 	const current=currentSession();
-	const customName=(sessionAlias(data,current)||cliTitle(current)||current?.title||'').replace(/\s+/g,' ').trim();
+	const customName=displayTitle(data,current).replace(/\s+/g,' ').trim();
 	const id=current?projectOf(data,current):draftProject;
 	const activeFolder=data.folders.find(f=>f.id===id);
 	const label=$('place');
@@ -5412,9 +5514,10 @@ function linkProject(s){
 	const known=store.find(row=>row.id===s.id);
 	if(!s.nativeTitle&&known?.nativeTitle&&titleKey(known)===titleKey(s))s={...s,nativeTitle:known.nativeTitle};
 	if(!s.title&&(known?.title||s.turns?.[0]?.prompt))s={...s,title:known?.title||s.turns[0].prompt.slice(0,120)};
-	if(s.nativeTitle&&s.nativeTitle!==known?.nativeTitle){
+	if(s.nativeTitle&&s.nativeTitle!==s.title&&s.nativeTitle!==known?.nativeTitle&&(!s.turns||!liveTitles.has(titleKey(s)))){
+		publishTitle(s,s.nativeTitle);
 		const row=remoteThreads.get(key(s)+s.agent)?.byRef.get(s.ref);
-		if(row)Object.assign(row,{title:s.nativeTitle,named:true});
+		if(row&&(remoteThreads.get(key(s)+s.agent)?.account||'')===(s.account||''))Object.assign(row,{title:s.nativeTitle,named:true});
 	}
 	if(!known || known.ref!==s.ref || known.title!==s.title || known.nativeTitle!==s.nativeTitle || known.running!==s.running){
 		const {id,ref,host,root,agent,account,bot,title,nativeTitle,time,running}=s;
@@ -5554,7 +5657,7 @@ function showHistory(organizeCurrent=false) {
 		chooser.replaceChildren();
 		const head=el('div','',chooser);
 		head.className='projectHeading';
-		el('strong',sessionAlias(data,s)||s.title||'New conversation',head);
+		el('strong',displayTitle(data,s)||'New conversation',head);
 		button(head,'취소',()=>{chooser.hidden=true;search.focus();});
 		for(const f of [...projectTree(data),{id:'',name:'미분류'}]){
 			const b=button(chooser,'',()=>move(readProjects(),s,f.id),f.path||f.name);
@@ -5840,10 +5943,10 @@ function connect() {
 			}
 			const request=[...loadingThreads].find(([,job])=>job.token===msg.historyRequest);
 			if(request){
-				const [source,{w,provider:agent}]=request;
+				const [source,{w,provider:agent,names}]=request;
 				loadingThreads.delete(source);
 				const title=w.host+' · '+agents[agent];
-				if(msg.threads){rememberThreads(w,agent,msg.threads);unavailableThreads.delete(title);otherHistory()?.refresh();}
+				if(msg.threads){rememberThreads(w,agent,msg.threads,names);unavailableThreads.delete(title);otherHistory()?.refresh();}
 				else {unavailableThreads.add(title);importHistory();}
 				historyDraw?.();drawRail();
 				return;
@@ -6000,8 +6103,8 @@ function connect() {
 			if(s.agent==='agy')recoverAgyReplies(true);
 			if(s.agent==='codex')recoverCodexHistory(conversation.slice(-16));
 			syncLegacyReviews();
-			if(conversation.length===1&&!conversation[0].login)
-				watchFirstTitle(s,!busy);
+			if(conversation.length&&!conversation.at(-1).login)
+				watchSessionTitle(s,!busy,conversation.at(-1).id);
 			if(msg.queue)drawQueue(msg.queue,msg.queuePaused);
 			else if(localQueues.has(selected))drainLocal(busy?null:conversation.at(-1));
 			else clearQueueView();
@@ -6056,10 +6159,10 @@ function connect() {
 		const first=t.id!==prev?.id;
 		paintLatest(t,busy,first,needsApproval||!!t.error);
 		if(!busy)drainLocal(t);
-		if(conversation.length===1&&!t.login&&msg.session.ref&&
+		if(!t.login&&msg.session.ref&&
 			(first||wasBusy!==busy||foregroundSession?.titleRef!==msg.session.ref)){
 			if(foregroundSession)foregroundSession.titleRef=msg.session.ref;
-			watchFirstTitle(msg.session,!busy);
+			watchSessionTitle(msg.session,!busy,t.id);
 		}
 		if(!first&&wasBusy&&busy)syncRunStatus();
 		if(first||!busy||wasBusy!==busy)updateControls();

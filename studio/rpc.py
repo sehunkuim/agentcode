@@ -107,7 +107,8 @@ def codex_title(value):
 
 
 def codex_names(ids):
-	# Name index fallback for older CLIs.
+	# Some Codex versions record explicit names only in local state.
+	# threads.title is generally the first prompt, not a generated name.
 	if not ids:
 		return {}
 	index=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')/'session_index.jsonl'
@@ -126,6 +127,24 @@ def codex_names(ids):
 					names[uid]=codex_title(item.get('thread_name'))
 	except OSError:
 		pass
+	missing=list(set(ids)-names.keys())
+	db=index.with_name('state_5.sqlite')
+	if missing and db.is_file() and not db.is_symlink():
+		try:
+			import sqlite3
+			from contextlib import closing
+			with closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.1)) as conn:
+				conn.execute('PRAGMA query_only=ON')
+				for i in range(0,len(missing),400):
+					batch=missing[i:i+400]
+					args=','.join('?' for _ in batch)
+					for uid,name in conn.execute('SELECT id,name FROM threads WHERE id IN ('+args+')',batch):
+						if codex_title(name):names[uid]=codex_title(name)
+		except (ImportError,OSError):
+			pass
+		except sqlite3.Error:
+			# Older schema or busy CLI. Keep any available index names.
+			pass
 	return names
 
 
@@ -556,7 +575,7 @@ def rpc(child, req, emit, cancel):
 			turn=p['turn']
 			if turn.get('error'):
 				emit(data={'type':'error','message':turn['error']['message']})
-			if not ref and not native_name and not req.get('isBot') and turn.get('status')=='completed':
+			if not native_name and not req.get('isBot') and turn.get('status')=='completed':
 				name=codex_names({primary}).get(primary)
 				if name:emit(nativeTitle=name)
 			return finish(0 if turn.get('status')=='completed' else 1)

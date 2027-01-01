@@ -156,8 +156,34 @@ with tempfile.TemporaryDirectory() as config, patch.dict(os.environ,CODEX_HOME=c
         assert listed[0]['title']==expected==read['nativeTitle'] and listed[0]['named']
         assert first_session_title(dict(agent='claude'),uid)==expected
         assert read['transcript'][0]['prompt']=='First prompt'
-with patch('turn.subprocess.check_output',return_value='ID     SIZE    TITLE\nother  5 MB    Foreign\nmain   1 KB    CLI 제목\n'.encode()):
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(Path(config)/'state_5.sqlite')) as db:
+        db.execute('CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT)')
+        db.executemany('INSERT INTO threads VALUES(?,?,?)',[
+            ('db-only','Local name','Prompt'),('prompt-only',None,'First prompt'),('native','Older name','Prompt')])
+        db.commit()
+    assert first_session_title(dict(agent='codex'),'db-only')=='Local name'
+    assert first_session_title(dict(agent='codex'),'prompt-only')==''
+    assert first_session_title(dict(agent='codex'),'native')=='파이프라인 점검'
+    assert first_session_title(dict(agent='codex',isBot=True),'db-only')==''
+    log.write_text('\n'.join(json.dumps(row) for row in [
+        dict(type='user',cwd=cwd,message=dict(content='First prompt')),
+        dict(type='ai-title',aiTitle='Early auto title'),
+        dict(type='progress',data='x'*1200000),
+        dict(type='custom-title',sessionId=str(uuid4()),customTitle='Unrelated'),
+        dict(type='custom-title',isSidechain=True,customTitle='Sidechain')])+'\n',encoding='utf8')
+    assert first_session_title(dict(agent='claude'),uid)=='Early auto title'
+    assert claude_history(dict(query='threads'))['threads'][0]['title']=='Early auto title'
+    with log.open('a',encoding='utf8') as f:
+        f.write(json.dumps(dict(type='custom-title',sessionId=uid,customTitle='After large tool result'))+'\n')
+    assert first_session_title(dict(agent='claude'),uid)=='After large tool result'
+with patch('turn.subprocess.check_output',return_value=('\x1b[1mID     SIZE    TITLE\x1b[0m\n'+'other  5 MB    Foreign\n'*21+'main   1 KB    CLI 제목\n').encode()) as agy_titles:
     assert first_session_title(dict(agent='agy',cmd=['agy']),'main')=='CLI 제목'
+    assert '0' in agy_titles.call_args.args[0]
+    from turn import agy_session_titles
+    assert agy_session_titles(dict(agent='agy',cmd=['agy']),{'main','unknown'})=={'main':'CLI 제목'}
+print('PASS Codex state fallback, bounded Claude head/tail, older Antigravity conversations')
 print('PASS native /resume titles, name events, session index, scoped Claude renames and prompt preservation')
 
 # A Snap alias points at the launcher, not the CLI. Set HOME inside

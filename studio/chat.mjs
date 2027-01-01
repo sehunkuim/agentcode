@@ -171,7 +171,7 @@ function bridge(host){
  });
  return proc;
 }
-const catalogCache=new Map(),catalogPending=new Map();
+const catalogCache=new Map(),catalogPending=new Map(),titlePending=new Map();
 const catalogKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account,s.bot]);
 function stampQuota(rows){
  return rows.map(q=>({...q,at:Date.now()}));
@@ -183,6 +183,14 @@ function updateQuota(s,rows){
 }
 async function query(r){
  const key=catalogKey(r);
+ if(r.op==='title'){
+  // Split panes can be observing the same thread.
+  const id=JSON.stringify([key,r.ref]);
+  if(titlePending.has(id))return titlePending.get(id);
+  const request=runQuery(r,key);
+  titlePending.set(id,request);
+  try{return await request}finally{titlePending.delete(id)}
+ }
  if(r.op!=='catalog')return runQuery(r,key);
  const cached=catalogCache.get(key);
  if(!r.reload&&cached?.until>Date.now())return cached.data;
@@ -195,6 +203,7 @@ async function query(r){
 }
 async function runQuery(r,key){
  const cfg=invocation(r,'',[],false);
+ if(r.op==='title'&&r.agent==='agy'&&r.titleRefs?.length)cfg.titleRefs=r.titleRefs;
  if(r.op==='addons'){
   const addon=r.addon;
   const allowed={plugins:['list','install'],mcp:['list','add','remove'],skills:['list','create']};
@@ -209,6 +218,7 @@ async function runQuery(r,key){
   const history=r.op==='read'||r.op==='threads'||r.op==='files'&&!!r.ref;
   const timer=setTimeout(()=>{
    warning='History request timed out';
+   if(r.op==='title')reject(Error('Title request timed out'));
    // A jump process may inherit stderr and postpone the SSH close event.
    // Bound a metadata lookup independently of the relay's cleanup.
    if(r.op==='catalog'){
@@ -224,6 +234,8 @@ async function runQuery(r,key){
     const obj=JSON.parse(line);
     if(obj.catalog||obj.addons||obj.threads||obj.files||obj.transcript||
        (r.op==='title'&&typeof obj.nativeTitle==='string'))result=obj;
+    // A jump host can keep stderr open after the title has arrived.
+    if(r.op==='title'&&typeof obj.nativeTitle==='string')resolve(obj);
     if(history && (obj.warning||obj.data?.type==='error'))warning=String(obj.warning||obj.data.message).slice(0,400);
    }catch{}
   });
@@ -878,11 +890,19 @@ hub.on('connection',(ws,req)=>{
     if(!knownHost(r.host)||!provider.includes(r.agent)||typeof r.root!=='string'||!validId(r.ref)||r.bot)
      throw Error('Invalid title request');
     const {host,root,agent,account,ref}=r;
-    query({op:'title',host,root,agent,account,ref}).then(({nativeTitle})=>{
-     if(nativeTitle)for(const s of sessions.values()){
-      if(matches(s,r)&&s.host===host&&s.root===root&&s.agent===agent&&s.ref===ref)s.nativeTitle=nativeTitle;
+    const rows=[...sessions.values()].filter(s=>matches(s,r)&&s.host===host&&s.root===root&&s.agent===agent&&validId(s.ref));
+    const titleRefs=agent==='agy'?rows.map(s=>s.ref).slice(-256):undefined;
+    const previous=new Map(rows.map(s=>[s.ref,s.nativeTitle]));
+    query({op:'title',host,root,agent,account,ref,titleRefs}).then(({nativeTitle,nativeTitles})=>{
+     const updates=Object.create(null);
+     for(const s of rows){
+      const name=s.ref===ref?nativeTitle:nativeTitles?.[s.ref];
+      if(typeof name!=='string'||!name||name===s.title||!previous.has(s.ref))continue;
+      if(s.nativeTitle!==name&&s.nativeTitle!==previous.get(s.ref))continue;
+      s.nativeTitle=name;
+      if(s.ref!==ref)updates[s.ref]=name;
      }
-     send({nativeTitle,ref});
+     send({nativeTitle,ref,nativeTitles:updates});
     }).catch(()=>send({nativeTitle:'',ref}));
     return;
    }
@@ -894,6 +914,9 @@ hub.on('connection',(ws,req)=>{
     const catalogRequest=r.op==='catalog'&&typeof r.catalogRequest==='string'?r.catalogRequest.slice(0,64):undefined;
     const imported=()=>[...sessions.values()].find(s=>matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&s.ref===r.ref);
     const previous=r.op==='read'&&imported();
+    const priorNames=r.op==='threads'&&!r.ref?new Map([...sessions.values()]
+     .filter(s=>matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&s.ref)
+     .map(s=>[s.ref,s.nativeTitle])):null;
     if(previous&&(previous.running||r.agent==='agy'))return send({selected:previous.id,historyRequest:r.historyRequest});
     const priorTurns=previous?.turns, lastTurn=priorTurns?.at(-1), wasRunning=previous?.running;
     query(r).then(result=>{
@@ -917,9 +940,15 @@ hub.on('connection',(ws,req)=>{
       send({selected:found.id,historyRequest:r.historyRequest});
      }else{
       if(result.threads&&!r.ref){
-       const names=new Map(result.threads.map(t=>[t.id,t.named?t.title:undefined]));
-       for(const s of sessions.values())if(matches(s,r)&&s.host===r.host&&s.root===r.root&&s.agent===r.agent&&names.has(s.ref))
-        s.nativeTitle=names.get(s.ref)||s.nativeTitle;
+       const rows=new Map(result.threads.map(t=>[t.id,t]));
+       for(const s of sessions.values()){
+        if(!matches(s,r)||s.host!==r.host||s.root!==r.root||s.agent!==r.agent)continue;
+        const row=rows.get(s.ref);
+        if(!row)continue;
+        // A stream rename can arrive during a long paginated history lookup.
+        if(s.nativeTitle&&s.nativeTitle!==priorNames?.get(s.ref))Object.assign(row,{title:s.nativeTitle,named:true});
+        else if(row.named&&row.title&&row.title!==s.title)s.nativeTitle=row.title;
+       }
       }
       send({...result,agent:r.agent,historyRequest:r.historyRequest,catalogRequest});
      }

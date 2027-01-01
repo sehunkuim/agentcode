@@ -662,6 +662,8 @@ def claude_title_record(item,names):
 		names['custom']=claude_title(item.get('customTitle'))
 	elif kind=='ai-title':
 		names['auto']=claude_title(item.get('aiTitle'))
+	elif kind=='session_title':
+		names['auto']=claude_title(item.get('session_title') or item.get('title'))
 	else:
 		return False
 	return True
@@ -670,19 +672,50 @@ def claude_title_record(item,names):
 def claude_recent_titles(stream,uid,names):
 	start=stream.tell()
 	end=stream.seek(0,2)
-	pos=max(start,end-512*1024)
-	stream.seek(pos)
-	if pos>start: stream.readline(512*1024)
-	for raw in stream:
-		if b'custom-title' not in raw and b'ai-title' not in raw: continue
-		try: item=json.loads(raw)
-		except (ValueError,UnicodeError): continue
-		if isinstance(item,dict) and not item.get('isSidechain') and item.get('sessionId',uid)==uid:
-			claude_title_record(item,names)
+	# Initial AI names are often near the first prompt, renames near EOF.
+	# Bound both reads even if a single tool response spans many megabytes.
+	window=512*1024
+	regions=[(start,end)] if end-start<=2*window else [(start,start+window),(end-window,end)]
+	for lo,hi in regions:
+		stream.seek(lo)
+		for raw in stream.read(hi-lo).splitlines():
+			if not any(k in raw for k in (b'custom-title',b'ai-title',b'session_title')):continue
+			try: item=json.loads(raw)
+			except (ValueError,UnicodeError): continue
+			if isinstance(item,dict) and not item.get('isSidechain') and item.get('sessionId',uid)==uid:
+				claude_title_record(item,names)
+
+
+def claude_project_folders():
+	projects=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
+	key=re.sub('[^a-zA-Z0-9]', '-', str(Path.cwd()))
+	yield projects/key
+	if len(key)>200 and projects.is_dir():
+		yield from projects.glob(key[:200]+'-*')
+
+
+def agy_session_titles(request,ids):
+	# The CLI table spans workspaces. Only return IDs known to this profile.
+	if request.get('isBot') or not ids:return {}
+	exe=request.get('agyPrefix',request['cmd'][0])
+	try:
+		raw=subprocess.check_output(cli_args(exe,'conversations','list','--limit','0','--sort','age'),
+			stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+	except (OSError,ValueError,subprocess.SubprocessError):
+		return {}
+	column=None
+	result={}
+	for line in re.sub(r'\x1b\[[0-9;]*m','',raw.decode(errors='replace')).splitlines():
+		if line.startswith('ID ') and 'TITLE' in line:
+			column=line.index('TITLE')
+		elif column and line.strip():
+			uid=line.split(None,1)[0]
+			if uid in ids and line[column:].strip():result[uid]=claude_title(line[column:])
+	return result
 
 
 def first_session_title(request,uid):
-	"""Read only the new session's CLI title. Never treat a prompt as a title."""
+	"""Look up the exact CLI session, including resumed turns. Never treat a prompt as a title."""
 	if not isinstance(uid,str) or not re.fullmatch(r'[\w-]{1,128}',uid) or request.get('isBot'):
 		return ''
 	try:
@@ -691,24 +724,17 @@ def first_session_title(request,uid):
 			names=globals().get('codex_names') or runpy.run_path(str(Path(__file__).with_name('rpc.py')))['codex_names']
 			return names({uid}).get(uid,'')
 		if request['agent']=='claude':
-			base=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
-			folder=base/re.sub('[^a-zA-Z0-9]','-',str(Path.cwd()))
-			log=folder/(uid+'.jsonl')
-			if folder.is_symlink() or log.is_symlink():return ''
-			entry=claude_title_index(folder).get(uid,{})
-			names=dict(custom=claude_title(entry.get('customTitle')),auto=claude_title(entry.get('aiTitle')))
-			if log.is_file():
-				with log.open('rb') as f:claude_recent_titles(f,uid,names)
-			return names['custom'] or names['auto'] or claude_title(entry.get('summary'))
+			for folder in claude_project_folders():
+				log=folder/(uid+'.jsonl')
+				if folder.is_symlink() or log.is_symlink():continue
+				entry=claude_title_index(folder).get(uid,{})
+				names=dict(custom=claude_title(entry.get('customTitle')),auto=claude_title(entry.get('aiTitle')))
+				if log.is_file():
+					with log.open('rb') as f:claude_recent_titles(f,uid,names)
+				name=names['custom'] or names['auto'] or claude_title(entry.get('summary'))
+				if name:return name
 		if request['agent']=='agy':
-			exe=request.get('agyPrefix',request['cmd'][0])
-			raw=subprocess.check_output(cli_args(exe,'conversations','list','--limit','20','--sort','age'),
-				stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
-			column=None
-			for line in raw.decode(errors='replace').splitlines():
-				if line.startswith('ID ') and 'TITLE' in line:column=line.index('TITLE')
-				elif column and line.split(None,1)[:1]==[uid]:
-					return claude_title(line[column:])
+			return agy_session_titles(request,{uid}).get(uid,'')
 	except (OSError,ValueError,subprocess.SubprocessError):
 		pass
 	return ''
@@ -718,15 +744,10 @@ def claude_history(request):
 	from collections import deque
 	import uuid
 	root=Path.cwd()
-	projects=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
-	key=re.sub('[^a-zA-Z0-9]', '-', str(root))
-	folders=[projects/key]
-	if len(key) > 200 and projects.is_dir():
-		folders.extend(projects.glob(key[:200]+'-*'))
 	target=request.get('ref')
 	if request['query']=='read' and not target: raise ValueError('Missing conversation ID')
 	entries=[]
-	for folder in folders:
+	for folder in claude_project_folders():
 		if folder.is_symlink() or not folder.is_dir():
 			continue
 		titles=claude_title_index(folder)
@@ -1589,7 +1610,12 @@ def main():
 	configure_profile(request)
 	os.chdir(request['root'])
 	if request.get('query')=='title':
-		emit(nativeTitle=first_session_title(request,request.get('ref')))
+		uid=request.get('ref')
+		if request.get('agent')=='agy' and request.get('titleRefs'):
+			titles=agy_session_titles(request,set(request['titleRefs'])|{uid})
+			emit(nativeTitle=titles.get(uid,''),nativeTitles=titles)
+		else:
+			emit(nativeTitle=first_session_title(request,uid))
 		return
 	if request.get('query')=='addons':
 		import runpy
@@ -1648,10 +1674,13 @@ def main():
 	offsets={}
 	native_id=native_title=None
 	def finish_title():
-		if (not native_title and native_id and not request.get('ref') and not request.get('query')
-				and '--resume' not in args and '--conversation' not in args):
-			name=first_session_title(request,native_id)
-			if name:emit(nativeTitle=name)
+		uid=native_id or request.get('ref')
+		if not uid or native_title or request.get('query') or request.get('login'):return
+		# Resumed Claude sessions may have acquired a new JSONL title.
+		# Avoid a blocking Antigravity list command on every resumed turn.
+		if request['agent']!='claude' and (request.get('ref') or '--resume' in args or '--conversation' in args):return
+		name=first_session_title(request,uid)
+		if name:emit(nativeTitle=name)
 	last_thought=0
 	def report_activity(activity=None, **event):
 		nonlocal size,native_id,native_title,last_thought
