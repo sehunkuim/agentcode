@@ -2120,11 +2120,11 @@ function syncRunStatus(){
 	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
 	const scheduled=live?.type==='schedule'||live?.label==='schedule';
 	runWake=scheduled&&!approval&&!recovering&&live.durationSeconds&&live.startedAt?live.startedAt+live.durationSeconds*1000:0;
-	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'?'생각 중':
+	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'?'생각중':
 		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
-		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'응답 대기 중';
+		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'생각중';
 	runAction=live&&String(live.id);
 	const step=live?.type==='commandExecution'&&previewSession?.agent==='agy'&&previewSession.id===selected?agyStep(live):undefined;
 	if(step!=null&&!approval&&!recovering&&!sleep&&!wait){

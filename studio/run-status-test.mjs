@@ -106,8 +106,10 @@ try{
  await p.waitForFunction(()=>document.querySelector('#turn-20')?.innerText.includes('이전 요청을 중지'),null,{timeout:4000});
  assert.match(await p.locator('#turn-20').innerText(),/중간 결과/);
  const finished={...running,activities:{cmd:{...job,status:'completed'}}};
+ send({...finished,phase:''});
+ await expectLabel('생각중');
  send({...finished,phase:'thinking'});
- await expectLabel('생각 중');
+ await expectLabel('생각중');
  send({...finished,phase:'answering',partial:'완료'});
  await expectLabel('답변 작성 중');
  send({...finished,answer:'완료'},false);
