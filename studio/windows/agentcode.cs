@@ -17,6 +17,10 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyFileVersion("0.1.0.0")]
 class Agentcode : Form {
     readonly WebView2 view = new WebView2();
+    readonly Label progress = new Label {
+        AutoSize=false,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,
+        Text="AgentCode 시작 중…",ForeColor=Color.Silver
+    };
     readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"agentcode");
     readonly bool verify;
@@ -25,7 +29,9 @@ class Agentcode : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
     const int UseDarkMode=20, CaptionColor=35, CaptionTextColor=36;
@@ -91,6 +97,7 @@ class Agentcode : Form {
         customCaption&=DwmSetWindowAttribute(Handle,CaptionTextColor,ref text,4)==0;
         background=bg; foreground=fg;
         BackColor=ColorTranslator.FromWin32(bg);
+        progress.ForeColor=ColorTranslator.FromWin32(fg);
         view.DefaultBackgroundColor=BackColor;
     }
     bool ReadCaption(string message) {
@@ -243,7 +250,7 @@ class Agentcode : Form {
             return;
         }
         if(!ReadCaption(message))return;
-        themeUpdates++;
+        if(themeUpdates++==0)progress.Hide();
         if(verify)return;
         try {File.WriteAllText(ThemeFile,message);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
@@ -262,6 +269,8 @@ class Agentcode : Form {
         view.Dock=DockStyle.Fill;
         view.DefaultBackgroundColor=BackColor;
         Controls.Add(view);
+        Controls.Add(progress);
+        progress.BringToFront();
         view.Resize+=(s,a)=>{foreach(var p in previews.Values)PlacePreview(p);};
         FormClosed+=(s,a)=>ClosePreviews();
         Shown+=Start;
@@ -284,7 +293,10 @@ class Agentcode : Form {
     async void Start(object sender, EventArgs e) {
         try {
             Directory.CreateDirectory(data);
+            progress.Text="AgentCode 서비스에 연결하는 중…";
             await Backend();
+            if(IsDisposed || Disposing)return;
+            progress.Text="편집기를 여는 중…";
             var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(data,"WebView2"));
             if(verifyTheme || (verify && Array.IndexOf(Environment.GetCommandLineArgs(),"--verify-zoom")>=0)){
                 var options=env.CreateCoreWebView2ControllerOptions();
@@ -314,6 +326,9 @@ class Agentcode : Form {
                 Text=String.IsNullOrWhiteSpace(title) ? "agentcode" :
                     (title.Contains("agentcode")?title:title+" — agentcode");
             };
+            // Never cover the IDE if the title bar is hidden or replaced by a theme.
+            core.DOMContentLoaded+=(s,a)=>progress.Hide();
+            core.NavigationCompleted+=(s,a)=>progress.Hide();
             core.Navigate(origin+"/");
             if(verify){
                 string state="";
@@ -364,19 +379,42 @@ class Agentcode : Form {
         }
         return result;
     }
+    // A second click can arrive before the first process creates its window or
+    // while it is shutting down. In the latter case take ownership and start.
+    static bool OwnDesktop(Mutex guard) {
+        var current=Process.GetCurrentProcess();
+        for(int attempt=0;attempt<50;attempt++){
+            try {
+                if(guard.WaitOne(attempt==0?0:100))return true;
+            }catch(AbandonedMutexException){return true;}
+            foreach(var candidate in Process.GetProcessesByName(current.ProcessName)){
+                using(candidate){
+                    try {
+                        if(candidate.Id==current.Id || candidate.SessionId!=current.SessionId)continue;
+                        var window=candidate.MainWindowHandle;
+                        if(window==IntPtr.Zero || !IsWindowVisible(window))continue;
+                        if(IsIconic(window)){
+                            ShowWindowAsync(window,9); // SW_RESTORE
+                            for(int i=0;i<20 && IsIconic(window);i++)Thread.Sleep(25);
+                        }
+                        var popup=GetLastActivePopup(window);
+                        SetForegroundWindow(IsWindowVisible(popup)?popup:window);
+                        return false;
+                    }catch(InvalidOperationException){ /* window closed during enumeration */ }
+                    catch(System.ComponentModel.Win32Exception){ /* process already exited */ }
+                }
+            }
+        }
+        MessageBox.Show("AgentCode 창을 아직 열지 못했습니다. 잠시 후 다시 실행해 주세요.",
+            "agentcode",MessageBoxButtons.OK,MessageBoxIcon.Information);
+        return false;
+    }
     [STAThread] static void Main(string[] args) {
         bool testTheme=Array.IndexOf(args,"--verify-theme")>=0;
         bool test=testTheme||Array.IndexOf(args,"--verify")>=0;
         bool created;
         using(var guard=new Mutex(true,@"Local\agentcode.desktop"+(test?".verify":""),out created)){
-            if(!created){
-                foreach(var p in Process.GetProcessesByName("agentcode")){
-                    if(p.Id==Process.GetCurrentProcess().Id||p.MainWindowHandle==IntPtr.Zero)continue;
-                    if(IsIconic(p.MainWindowHandle))ShowWindow(p.MainWindowHandle,9);
-                    SetForegroundWindow(p.MainWindowHandle);break;
-                }
-                return;
-            }
+            if(!created && (test || !OwnDesktop(guard)))return;
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
