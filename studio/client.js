@@ -255,6 +255,9 @@ const icons = {
 	undo: 'M9 5l-5 5 5 5M4 10h10a6 6 0 0 1 0 12',
 	reuse: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
 	folder: 'M3 5h6l2 2h10v12H3zM3 10h18',
+	folderAdd: 'M3 5h6l2 2h10v12H3zM12 10v6M9 13h6',
+	chats: 'M3 4h14v10H8l-5 4zM9 18h7l5 3V9',
+	inbox: 'M3 13l4-9h10l4 9v6H3zM3 13h5l2 3h4l2-3h5',
 	file: 'M6 3h8l4 4v14H6zM14 3v5h4',
 	home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
 	go: 'M4 12h16m-6-6 6 6-6 6',
@@ -5609,35 +5612,53 @@ function showHistory(organizeCurrent=false) {
 	icon(searchBox, 'search');
 	const search = el('input', '', searchBox);
 	search.type = 'search';
-	search.placeholder = 'Search chats, folders and servers';
+	search.placeholder = '대화, 프로젝트, 서버 검색';
 	search.setAttribute('aria-label', search.placeholder);
 	const host = el('select', '', filters);
 	host.id = 'historyHost';
-	host.setAttribute('aria-label', 'Filter by server');
-	host.add(new Option('All servers', ''));
+	host.setAttribute('aria-label', '서버 필터');
+	host.add(new Option('전체 서버', ''));
 	const accessible=shelf.scope().account||shelf.scope().bot?[]:hosts.filter(name=>!removedHosts.has(name));
 	for (const name of new Set([active.host,...accessible,...store.map((s) => s.host),...projectCopies(readProjects()).map(s=>s.host)]))
 		host.add(new Option(name === 'Local' ? name : 'SSH · ' + name, name));
 	const tabs = el('div', '', panel);
 	tabs.className = 'agentTabs';
 	let provider = '';
-	for (const [id, name] of [['', 'All'], ...Object.entries(agents)]) {
+	for (const [id, name] of [['', '전체'], ...Object.entries(agents)]) {
 		const b = button(tabs, '', () => {
 			provider = id;
 			draw();
 		});
 		b.title = name;
+		b.setAttribute('aria-label',name);
 		b.dataset.agent = id;
 		if (id) agentMark(b, id);
 		b.append(name);
 	}
-	const projects=el('div','',panel);
+	const projects=el('nav','',panel);
 	projects.className='chatProjects';
+	projects.setAttribute('aria-label','프로젝트');
+	const projectHead=el('div','',projects);
+	projectHead.className='historyProjectHead';
+	el('strong','프로젝트',projectHead);
+	const add=button(projectHead,'',()=>nameProject(),'새 프로젝트');
+	add.id='newChatProject';
+	add.setAttribute('aria-label','새 프로젝트');
+	icon(add,'plus');
 	const strip=el('div','',projects);
 	strip.className='projectStrip';
+	strip.onkeydown=e=>{
+		if(e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;
+		const b=e.target.closest('[data-project]');
+		if(!b)return;
+		const next=({ArrowUp:b.previousElementSibling,ArrowDown:b.nextElementSibling,
+			Home:strip.firstElementChild,End:strip.lastElementChild,
+			ArrowRight:list.querySelector('.historyRow')||search})[e.key];
+		if(next){e.preventDefault();next.focus();}
+	};
 	const tools=el('div','',projects);
 	tools.className='projectTools';
-	let filter='*';
+	let filter='*',folderLayout,shownFolder;
 	const chooser=el('div','',panel);
 	chooser.className='projectChooser';chooser.hidden=true;
 	const list = el('div', '', panel);
@@ -5699,8 +5720,6 @@ function showHistory(organizeCurrent=false) {
 		if(e.key==='Escape'){e.preventDefault();e.stopPropagation();chooser.hidden=true;search.focus();}
 	};
 	function drawFolders(tree,data,all){
-		const offset=strip.scrollLeft;
-		strip.replaceChildren();tools.replaceChildren();
 		const current=tree.find(f=>f.id===filter);
 		if(filter&&!current)filter='*';
 		const counts=new Map();
@@ -5710,25 +5729,49 @@ function showHistory(organizeCurrent=false) {
 		}
 		for(const f of tree)for(const ancestor of f.ancestors)
 			counts.set(ancestor.id,(counts.get(ancestor.id)||0)+(counts.get(f.id)||0));
-		for(const f of [{id:'*',name:'전체'},{id:'',name:'미분류'},...tree]){
-			const b=button(strip,'',()=>{filter=f.id;draw();},f.path||f.name);
-			b.dataset.project=f.id;
-			if(f.id&&f.id!=='*')icon(b,'folder');
-			el('span',f.path||f.name,b);
-			el('small',String(f.id==='*'?all.length:counts.get(f.id)||0),b);
-			b.setAttribute('aria-pressed',String(filter===f.id));
+		// Keep the list and its scroll position intact while CLI results arrive.
+		const layoutKey=JSON.stringify(tree.map(f=>[f.id,f.parent,f.name]));
+		const rebuilt=layoutKey!==folderLayout;
+		if(rebuilt){
+			folderLayout=layoutKey;
+			const offset=strip.scrollTop;
+			const rows=document.createDocumentFragment();
+			for(const f of [{id:'*',name:'전체',icon:'chats'},{id:'',name:'미분류',icon:'inbox'},...tree]){
+				const b=button(rows,'',()=>{filter=f.id;draw();},f.path||f.name);
+				b.dataset.project=f.id;
+				if(f.ancestors?.length)b.style.setProperty('--depth',Math.min(5,f.ancestors.length));
+				icon(b,f.icon||'folder');
+				el('span',f.name,b);
+				el('small','',b);
+				b.setAttribute('aria-label',f.path||f.name);
+				b.setAttribute('aria-controls','historyList');
+			}
+			strip.replaceChildren(rows);
+			strip.scrollTop=offset;
 		}
-		strip.scrollLeft=offset;
-		const chosen=strip.querySelector('[aria-pressed=true]');
-		if(chosen.offsetLeft<strip.scrollLeft||chosen.offsetLeft+chosen.offsetWidth>strip.scrollLeft+strip.clientWidth)strip.scrollLeft=chosen.offsetLeft;
+		for(const b of strip.children){
+			const id=b.dataset.project;
+			const value=String(id==='*'?all.length:counts.get(id)||0);
+			if(b.lastElementChild.textContent!==value)b.lastElementChild.textContent=value;
+			b.setAttribute('aria-pressed',String(filter===id));
+		}
+		if(!rebuilt&&shownFolder===filter)return;
+		shownFolder=filter;
+		tools.replaceChildren();
 		if(current){
-			button(tools,'새 세션',()=>startProject(current));
-			button(tools,'새 폴더',()=>nameProject(null,null,current));
-			button(tools,'이름 변경',()=>nameProject(current));
-			icon(button(tools,'',()=>removeProject(current),'프로젝트 삭제'),'trash');
+			const action=(text,mark,fn)=>{
+				const b=button(tools,'',fn,text);
+				b.setAttribute('aria-label',text);
+				icon(b,mark);
+				if(mark!=='trash')el('span',text,b);
+			};
+			action('새 세션','plus',()=>startProject(current));
+			action('새 폴더','folderAdd',()=>nameProject(null,null,current));
+			action('이름 변경','rename',()=>nameProject(current));
+			action('프로젝트 삭제','trash',()=>removeProject(current));
 		}
-		const add=button(tools,'새 프로젝트',()=>nameProject(),'새 프로젝트');
-		add.id='newChatProject';icon(add,'plus');
+		const chosen=strip.querySelector('[aria-pressed=true]');
+		if(!projects.hidden&&chosen)chosen.scrollIntoView({block:'nearest',inline:'nearest'});
 	}
 	function draw(preserve=false) {
 		const scroll=preserve===true?list.scrollTop:0;
@@ -5741,14 +5784,14 @@ function showHistory(organizeCurrent=false) {
 		projects.hidden=hidden;
 		const tree=projectTree(data);
 		drawFolders(tree,data,all);
-		const names=new Map(tree.map(f=>[f.id,f.path]));
+		const folders=new Map(tree.map(f=>[f.id,f]));
 		const group=new Set([filter,...tree.filter(f=>f.ancestors.some(a=>a.id===filter)).map(f=>f.id)]);
 		const matches = all.filter(
 			(s) =>
 				(filter==='*'||group.has(projectOf(data,s))) &&
 				(!host.value || s.host === host.value) &&
 				(!provider || provider === s.agent) &&
-				[s.title, s.host, s.root, agents[s.agent],accountName(s),names.get(projectOf(data,s))].join(' ').toLowerCase().includes(q),
+				[s.title, s.host, s.root, agents[s.agent],accountName(s),folders.get(projectOf(data,s))?.path].join(' ').toLowerCase().includes(q),
 		);
 		count.textContent = openingThread?'대화 여는 중…':loadingThreads.size?'CLI 동기화 중…':matches.length + ' / ' + all.length;
 		count.title=[...unavailableThreads].join(', ');
@@ -5779,11 +5822,12 @@ function showHistory(organizeCurrent=false) {
 				}).className='restoreSession';
 				continue;
 			}
-			const name=names.get(projectOf(data,s));
-			const moveButton=button(line,'',()=>chooseProject(s),name?name+' · 프로젝트 변경':'프로젝트에 추가');
+			const folder=folders.get(projectOf(data,s));
+			const moveButton=button(line,'',()=>chooseProject(s),folder?folder.path+' · 프로젝트 변경':'프로젝트에 추가');
 			moveButton.className='moveProject';
+			moveButton.setAttribute('aria-label',moveButton.title);
 			icon(moveButton,'folder');
-			if(name)el('span',name,moveButton);
+			if(folder)el('span',folder.name,moveButton);
 		}
 		list.scrollTop=scroll;
 	}

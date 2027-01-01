@@ -2360,40 +2360,140 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
  #agents #compose #preferences #modelPicker>svg {display:block}
  #agents #compose #send {width:26px;height:26px}
 }
-/* Conversation projects */
-#popup .chatProjects, #popup .projectTools, #popup .projectStrip, #popup .projectChat, #popup .projectHeading {
+/* Conversation history has its own project list. Keep both panes scrollable. */
+#popup:has(#historyPanel) {
+	box-sizing:border-box;
+	width:min(910px, calc(100vw - 32px));
+	max-width:none;
+	max-height:calc(100vh - 24px);
+}
+#popup:has(#historyPanel) #content {overflow:hidden;max-height:none}
+#historyPanel {
+	display:grid;
+	grid-template-columns:clamp(166px,24vw,224px) minmax(0,1fr);
+	grid-template-rows:auto auto minmax(0,1fr) auto;
+	grid-template-areas:"projects filters" "projects tabs" "projects list" "projects foot";
+	height:min(568px,calc(100vh - 106px));
+	color:var(--studio-ink);
+}
+#historyPanel:has(.chatProjects[hidden]) {grid-template-columns:0 minmax(0,1fr)}
+#historyPanel .historyFilters {grid-area:filters;min-width:0}
+#historyPanel .agentTabs {grid-area:tabs;min-width:0;white-space:nowrap}
+#historyPanel .historyFooter {grid-area:foot;min-width:0}
+#historyPanel #historyList {
+	grid-area:list;min-height:0;max-height:none;
+	overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain
+}
+#popup .chatProjects {
+	grid-area:projects;display:flex;flex-direction:column;min-height:0;min-width:0;
+	background:color-mix(in srgb,var(--studio-sideBar-background,var(--studio-base)) 68%,transparent);
+	border-right:1px solid var(--studio-line)
+}
+.historyProjectHead,#popup .projectChat,#popup .projectHeading {
 	display:flex;align-items:center;gap:4px;min-width:0
 }
-#popup .chatProjects {padding:8px 14px;border-bottom:1px solid var(--studio-line);gap:8px}
-#popup .projectTools {flex:none}
-#popup .projectStrip {flex:1;position:relative;overflow-x:auto;scrollbar-width:thin}
+.historyProjectHead {
+	flex:none;justify-content:space-between;padding:12px 10px 7px 16px;
+	color:var(--studio-descriptionForeground,var(--studio-ink));font-size:12px
+}
+.historyProjectHead strong {font-weight:550}
+#popup .projectStrip {
+	flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+	scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding:2px 8px 10px;
+}
 #popup :is(.chatProjects,.projectChooser) button,#popup .moveProject {
-	display:inline-flex;align-items:center;gap:5px;flex:none;font:12px/18px 'Segoe UI',sans-serif;white-space:nowrap;
+	display:inline-flex;align-items:center;gap:6px;flex:none;min-width:0;white-space:nowrap;
+	font:12px/18px var(--studio-ui-font,'Segoe UI',sans-serif);
 	color:var(--studio-ink);padding:5px 7px;border-radius:6px
 }
 #popup :is(.chatProjects,.projectChooser,.projectChat) button:hover {background:var(--studio-hover)}
-#popup :is(.projectStrip,.projectChooser) button[aria-pressed=true],#popup #newChatProject,#popup .moveProject:has(span){
+#popup .projectStrip button {
+	gap:8px;text-align:left;font-size:13px;padding:7px 9px;
+	padding-left:calc(9px + var(--depth,0) * 13px);
+}
+#popup .projectStrip button:nth-child(2) {margin-bottom:8px;position:relative}
+#popup .projectStrip button:nth-child(2)::after {
+	content:"";position:absolute;bottom:-5px;left:6px;right:6px;height:1px;background:var(--studio-line)
+}
+#popup .projectStrip button[aria-pressed=true],#popup .projectChooser button[aria-pressed=true],#popup .moveProject:has(span) {
 	background:var(--studio-tint);color:var(--studio-textLink-foreground,#8fc6ff)
 }
-#popup .projectStrip small {opacity:.85;font-size:11px;font-variant-numeric:tabular-nums}
-#popup :is(.chatProjects,.projectChooser,.moveProject) svg {width:14px;height:14px}
+#popup .projectStrip button[aria-pressed=true] {font-weight:500}
+#popup .projectStrip small {
+	flex:none;margin-left:auto;color:inherit;opacity:.72;font-size:11px;line-height:16px;
+	font-variant-numeric:tabular-nums
+}
+#popup :is(.chatProjects,.projectChooser,.moveProject) svg {width:15px;height:15px}
+#popup #newChatProject {padding:6px}
+#popup #newChatProject svg {width:16px;height:16px}
 #popup :is(.chatProjects,.projectChooser,.moveProject) span,#popup .projectHeading strong {
 	overflow:hidden;white-space:nowrap;text-overflow:ellipsis
 }
-#popup .projectStrip span {max-width:135px}
+#popup .projectTools:not(:empty) {
+	display:grid;grid-template-columns:1fr 1fr auto;gap:4px;padding:9px;
+	border-top:1px solid var(--studio-line);
+}
+#popup .projectTools button {justify-content:center;padding:5px;gap:4px}
+#popup .projectTools button:first-child {
+	grid-column:1/-1;padding:6px 8px;margin-bottom:2px;
+	background:var(--studio-button-background,#2469a0);color:var(--studio-button-foreground,#fff)
+}
+#popup .projectTools button:first-child:hover {background:var(--studio-button-hoverBackground,#327eb9)}
+#popup .projectTools button:last-child:hover {color:var(--studio-errorForeground,#ec7777)}
 #popup .projectChat .historyRow {min-width:0;flex:1}
 #popup .moveProject {max-width:110px;margin-right:6px;color:var(--studio-descriptionForeground,var(--studio-ink))}
-#popup .projectChooser:not([hidden]) {padding:8px 14px;display:flex;flex-direction:column;gap:4px}
+#popup .projectChooser:not([hidden]) {
+	grid-column:1/-1;grid-row:1/-1;min-width:0;overflow:auto;padding:8px 14px;
+	display:flex;flex-direction:column;gap:4px
+}
 #popup .projectChooser>button {padding:9px 10px}
 #popup .projectChooser>button span+span {margin-left:auto}
 #popup .projectHeading {justify-content:space-between;padding:5px}
-#historyPanel:has(.projectChooser:not([hidden]))>:not(.projectChooser) {display:none}
-@media(max-width:500px){
-	#popup .chatProjects {flex-wrap:wrap;padding:6px 10px}
-	#popup .projectStrip {flex:1 0 100%}
-	#popup .projectTools {margin-left:auto}
+#popup #historyPanel:has(.projectChooser:not([hidden]))>:not(.projectChooser) {display:none}
+#historyPanel .historyMeta,#historyPanel .hostLabel {min-width:0;overflow:hidden}
+#historyPanel :is(.historyTitle time,.hostLabel,.historyMeta) {color:var(--studio-descriptionForeground,var(--studio-ink))}
+#historyPanel .hostLabel[data-remote=true] {color:var(--studio-gitDecoration-addedResourceForeground,#91ddcb)}
+@media(max-width:800px){
 	#popup .moveProject span {display:none}
-	#popup .projectChat .historyRow {gap:6px;padding-inline:5px}
+	#popup .projectChat .historyRow {gap:7px;padding-inline:6px}
+	#popup .projectTools button:not(:first-child) span {display:none}
+	#popup .projectTools:not(:empty) {grid-template-columns:repeat(3,1fr)}
+	#historyPanel .historyMeta {gap:5px}
+}
+@media(max-width:660px){
+	#popup:has(#historyPanel) {width:calc(100vw - 14px)}
+	#historyPanel {
+		grid-template-columns:clamp(102px,31vw,162px) minmax(0,1fr);
+		grid-template-areas:"filters filters" "tabs tabs" "projects list" "foot foot";
+		height:min(620px,calc(100vh - 84px))
+	}
+	#historyPanel .historyFilters {padding:9px 10px 6px}
+	#historyPanel .agentTabs {padding:0 9px 7px}
+	#popup .projectStrip {padding-inline:4px}
+	#popup .projectStrip button {gap:5px;padding:6px;font-size:12px;padding-left:calc(6px + var(--depth,0) * 8px)}
+	.historyProjectHead {padding:5px 4px 4px 10px}
+	#popup .projectTools:not(:empty) {padding:6px;gap:2px}
+	#historyPanel .historyFooter {padding:6px 9px;gap:4px}
+	#historyPanel #historyList {padding:4px}
+	#historyPanel .projectChat {display:grid;grid-template-columns:1fr auto auto auto;gap:1px;padding:4px 0;border-bottom:1px solid var(--studio-line)}
+	#popup .projectChat .historyRow {grid-column:1/-1;padding:5px}
+	#historyPanel .projectChat :is(.renameSession,.restoreSession) {grid-column:2}
+	#popup .projectChat .moveProject {margin-right:0}
+	#historyPanel .agentBadge {width:24px;height:24px;border-radius:5px}
+	#historyPanel .agentBadge img {width:16px;height:16px}
+	#historyPanel .historyTitle {gap:5px}
+	#historyPanel .historyMeta {flex-wrap:wrap;margin-top:3px;font-size:11px}
+	#historyPanel .historyMeta .historyFolder {max-width:100%}
+}
+@media(max-width:430px){
+	#popup .agentTabs button[data-agent]:not([data-agent=""]) {font-size:0;gap:0;padding-inline:10px}
+	#historyPanel .historyTitle {flex-wrap:wrap}
+	#historyPanel .historyTitle strong {flex:1 0 100%}
+	#historyPanel .historyMeta>span:first-child {display:none}
+	#popup .projectStrip button {gap:4px;padding-left:calc(4px + var(--depth,0) * 8px)}
+	#popup .projectStrip svg {display:none}
+	#popup .projectTools button {padding-inline:2px}
+	#historyPanel .projectChat .moveProject {grid-column:4}
 }
 :root[style*="color-scheme: light"] {--brand-invert:1}
 #agents #welcome .welcomeBrand {height:46px;width:46px;display:grid;place-items:center;margin-bottom:15px;border-radius:14px;background:color-mix(in srgb,var(--studio-ink) 6%,transparent);border:1px solid color-mix(in srgb,var(--studio-ink) 10%,transparent)}
@@ -2503,7 +2603,6 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
 .projectPane .railFolderActions button {flex:1 0 auto;justify-content:center;font-size:11.5px;padding:3px 4px}
 .projectPane .railFolderActions .railDelete {color:var(--studio-errorForeground,#ec8585)}
 .projectPane button:focus-visible {outline:1px solid var(--studio-focusBorder,#479dd9);outline-offset:-1px}
-#popup .projectTools {flex-wrap:wrap;max-width:100%}
 .projectPane button span {overflow:hidden;text-overflow:ellipsis}
 .projectPane small {margin-left:auto;opacity:.65;font-size:10.5px;max-width:42%;overflow:hidden;text-overflow:ellipsis}
 .projectPane .railSessions {margin:2px 0 0 12px;border-left:1px solid var(--studio-line);padding-left:5px}
