@@ -53,19 +53,33 @@ window.addEventListener('keydown',e=>{
 	window.top.studioZoom?.(delta);
 },true);
 const noticeBox=$('notice'), closeNotice=$('dismissNotice');
-let noticeTimer;
+let noticeTimer,noticeSelected=false;
 function hideNotice(){
 	clearTimeout(noticeTimer);
 	noticeBox.hidden=true;
+	noticeSelected=false;
 }
 function armNotice(){
 	clearTimeout(noticeTimer);
-	if(!noticeBox.hidden&&!noticeBox.matches(':hover,:focus-within'))
+	if(!noticeBox.hidden&&!noticeSelected&&!noticeBox.matches(':hover,:focus-within'))
 		noticeTimer=setTimeout(hideNotice,6500);
 }
+// Keep a selected message available for Ctrl+C after the pointer leaves it.
+document.addEventListener('selectionchange',()=>{
+	if(noticeBox.hidden)return;
+	const selection=window.getSelection();
+	const held=!!selection&&!selection.isCollapsed&&selection.containsNode($('noticeText'),true);
+	if(held===noticeSelected)return;
+	noticeSelected=held;
+	armNotice();
+});
 function notice(message) {
 	$('restoreHiddenHost')?.remove();
-	$('noticeText').textContent=message;
+	const label=$('noticeText');
+	if(label.textContent!==message){
+		noticeSelected=false;
+		label.textContent=message;
+	}
 	noticeBox.hidden=false;
 	armNotice();
 }
@@ -2028,7 +2042,10 @@ agentRecovery.hidden=true;
 $('transcript').before(agentRecovery);
 function showRecovery(session){
 	agentRecovery.hidden=!session?.recovering;
-	if(!agentRecovery.hidden)agentRecovery.textContent=session.host+' · 에이전트 재연결 중';
+	if(!agentRecovery.hidden){
+		const text=session.host+' · 에이전트 재연결 중';
+		if(agentRecovery.textContent!==text)agentRecovery.textContent=text;
+	}
 }
 // This row is outside the transcript. A clock tick must not rebuild markdown,
 // move the reader's scroll position or send a keepalive to the provider.
@@ -3818,13 +3835,17 @@ function rememberPositions(t,prev){
 		a.textOffset??=prev.activities?.[a.id]?.textOffset??(prev.activities?.[a.id]?0:offset);
 	}
 }
+// Replacing identical text nodes during a streamed reply clears a native selection.
+function turnText(wrap,prior,classes,text){
+	if(prior&&prior.textContent===text)retain(wrap,prior);
+	else el('div',text,wrap).className=classes;
+}
 function renderTranscript(t,wrap,old,working,answer){
-	for (const step of t.plan || [])
-		el(
-			'div',
-			(step.status === 'completed' ? '✓ ' : step.status === 'inProgress' ? '◉ ' : '○ ') + step.step,
-			wrap,
-		).className = 'planStep';
+	const plan=t.plan?.length&&old?.querySelectorAll('.planStep');
+	for(const [i,step] of (t.plan||[]).entries()){
+		const mark=step.status==='completed'?'✓ ':step.status==='inProgress'?'◉ ':'○ ';
+		turnText(wrap,plan?.[i],'planStep',mark+step.step);
+	}
 	const cache=working?(wrap.workCache=old?.workCache||{}):undefined;
 	const rows=transcriptRows(t,answer,active.root,cache);
 	const changeKey=JSON.stringify(t.changes?.map(c=>[c.file,c.patch,c.deleted]));
@@ -3832,9 +3853,11 @@ function renderTranscript(t,wrap,old,working,answer){
 	const timer=working?last:rows.find(row=>row.kind==='work');
 	const previous=new Map([...old?.querySelectorAll('.workBlock,.body')||[]].map(n=>[n.dataset.block,n]));
 	const hasWorkers=rows.some(row=>row.actions?.some(a=>a.type==='subagent'));
+	let followups,followupIndex=0;
 	for(const row of rows){
 		if(row.kind==='question'){
-			el('div',row.text,wrap).className='question followup';
+			followups??=old?.querySelectorAll('.question.followup');
+			turnText(wrap,followups?.[followupIndex++],'question followup',row.text);
 			continue;
 		}
 		if(row.kind==='text'){
@@ -3968,7 +3991,9 @@ function renderTurn(t, working, target=stream) {
 			}else notice('작성 중인 메시지를 유지했습니다.');
 			draft.focus();
 		},'명령 재시도 없이 답변을 요청하는 문구를 입력창에 넣습니다.');
-	}else if(message||t.warning&&t.warning!==comparisonWarning)el('div',message||t.warning,wrap).className='warning';
+	}else if(message||t.warning&&t.warning!==comparisonWarning){
+		turnText(wrap,old?.querySelector(':scope > .warning'),'warning',message||t.warning);
+	}
 	if(t.answerClipped)el('small','긴 답변의 일부만 표시됩니다. 전체 내용은 원래 CLI 세션에서 확인하세요.',wrap);
 	if(!working&&t===conversation.at(-1))showComparisonLimit(t.warning===comparisonWarning);
 	if(working&&t.login)el('div','로그인 대기 중…',wrap).className='working';

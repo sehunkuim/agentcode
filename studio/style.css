@@ -867,6 +867,20 @@ body > #notice {
 	z-index: 9999;
 	box-shadow: 0 3px 12px var(--studio-widget-shadow, #0003);
 }
+/* The VS Code shell disables selection on body. Opt in only for readable
+   content, leaving editor widgets, splitters and draggable host icons alone. */
+#agents .turn,
+#agents :is(#place, #contextLabel, .queueRow > span, .runStatus, [role=status], [role=alert]),
+#noticeText, #switchStatus, #workspaceRecovery span, #workspaceStartup,
+:is(#decision, #popup) :is(h2, p, pre, code, .statusRow, .sshTraceList, .botError, [role=status], [role=alert]),
+#folderStatus {
+	-webkit-user-select: text;
+	user-select: text;
+}
+:is(#agents, #notice, #switchStatus, #workspaceStartup, #decision, #popup) :is(button, [role=button], summary, .answerActions) {
+	-webkit-user-select: none;
+	user-select: none;
+}
 #noticeText {
 	word-break: keep-all;
 	flex: 1;
