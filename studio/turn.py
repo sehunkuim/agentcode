@@ -62,7 +62,7 @@ def workspace_entries():
 				for entry in entries:
 					if entry.is_symlink(): continue
 					if entry.is_dir(follow_symlinks=False):
-						if entry.name in SKIP_DIRS: continue
+						if entry.name in SKIP_DIRS or entry.name=='.next': continue
 						if os.path.isfile(os.path.join(entry.path,'pyvenv.cfg')): continue
 						if len(dirs)<SCAN_CAP: dirs.append(entry.path)
 						else:
@@ -107,26 +107,119 @@ def telemetry_refresh(old, new):
 			all(a[k]==b[k] for k in a.keys()-_SAMPLE_FIELDS))
 
 
-def redirects(event):
+def python_targets(source):
+	"""Resolve literal output paths in inline Python without importing or running it."""
+	import ast
+	try: tree=ast.parse(source)
+	except (SyntaxError,ValueError,RecursionError): return
+	bindings={}
+	def literal(expr):
+		if isinstance(expr,ast.Constant) and isinstance(expr.value,str):return expr.value
+		if isinstance(expr,ast.Name):return bindings.get(expr.id)
+		if isinstance(expr,ast.Call) and expr.args and getattr(expr.func,'id',getattr(expr.func,'attr',''))=='Path':
+			return literal(expr.args[0]) if len(expr.args)==1 else None
+		if isinstance(expr,ast.BinOp) and isinstance(expr.op,ast.Div):
+			left,right=literal(expr.left),literal(expr.right)
+			if left and right:return str(Path(left)/right)
+	for statement in tree.body:
+		if isinstance(statement,ast.Assign):
+			for target in statement.targets:
+				if isinstance(target,ast.Name):bindings[target.id]=literal(statement.value)
+		for node in ast.walk(statement):
+			if not isinstance(node,ast.Call):continue
+			fn=node.func
+			method=getattr(fn,'attr','')
+			if method in ('write_bytes','write_text','touch','unlink'):
+				yield literal(fn.value)
+			elif method=='open' or getattr(fn,'id',None)=='open':
+				is_path=method=='open' and not (isinstance(fn.value,ast.Name) and fn.value.id in ('io','builtins'))
+				index=0 if is_path else 1
+				mode=node.args[index] if len(node.args)>index else next((k.value for k in node.keywords if k.arg=='mode'),None)
+				if re.fullmatch(r'(?:[wax][bt+]*|r[bt]*\+[bt]*)',literal(mode) or ''):
+					yield literal(fn.value) if is_path else literal(node.args[0]) if node.args else None
+			elif method in ('to_csv','to_json','to_excel','savefig') and node.args:
+				yield literal(node.args[0])
+
+
+def command_targets(args, body):
+	if not args:return
+	cmd=Path(args[0]).name.lower()
+	opts=args[1:]
+	plain=[v for v in opts if not v.startswith('-')]
+	if re.fullmatch(r'python(?:\d+(?:\.\d+)*)?',cmd):
+		if '-c' in opts and opts.index('-c')+1<len(opts):yield from python_targets(opts[opts.index('-c')+1])
+		elif body and not plain:yield from python_targets(body)
+	elif cmd=='apply_patch':
+		yield from re.findall(r'^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$',body or '\n'.join(opts),re.M)
+	elif cmd=='sed' and any(re.match(r'^-[a-zA-Z]*i|^--in-place',v) for v in opts):
+		expression=False
+		remaining=iter(opts)
+		for opt in remaining:
+			if opt in ('-e','--expression','-f','--file'):
+				next(remaining,None);expression=True
+			elif re.match(r'^-[ef].+|^--(?:expression|file)=',opt):expression=True
+			elif not opt.startswith('-'):
+				if expression:yield opt
+				expression=True
+	elif cmd in ('tee','touch','rm','unlink'):
+		yield from plain
+	elif cmd in ('cp','mv') and len(plain)==2:
+		if cmd=='mv':yield plain[0]
+		yield plain[1]
+	elif cmd in ('set-content','add-content','out-file','new-item','remove-item') and plain:
+		yield plain[0]
+
+
+def shell_targets(event):
+	"""Inspect only direct destinations. A file being read or printed isn't a write."""
 	import shlex
 	cwd=Path(event.get('cwd') or '.')
 	cmd=event.get('command') or ''
-	if '>' not in cmd:return
+	if not isinstance(cmd,str) or len(cmd)>131072:return
 	try:
-		if re.match(r'^\S*sh\s+-\w*c\s',cmd):cmd=shlex.split(cmd)[2]
-		lex=shlex.shlex(cmd.split('\n')[0],posix=True,punctuation_chars=True)
-		lex.whitespace_split=True
-		args=list(lex)
-		for i,op in enumerate(args[:-1]):
-			target=args[i+1]
-			if re.search(r'[$<>*\x60|&]',target):continue
-			if op=='cd' and (not i or args[i-1] in (';','&&')):cwd/=target
-			if op in ('>','>>'):yield str(cwd/target)
-	except (ValueError,IndexError):pass
+		if re.match(r'^\S*sh\s+-\w*c\s',cmd):
+			wrapper=shlex.split(cmd)
+			if len(wrapper)!=3:return
+			cmd=wrapper[2]
+		lines=iter(cmd.splitlines())
+		for line in lines:
+			if not line.strip():continue
+			# shlex strips quotes, so a search for the literal '>' would
+			# otherwise look like a redirect to the file being searched.
+			if re.search(r"""(['"])[<>;&|]+\1|\\[<>;&|]""",line):continue
+			lex=shlex.shlex(line,posix=True,punctuation_chars=True)
+			if event.get('type')=='PowerShell':lex.escape=''
+			lex.whitespace_split=True
+			args=list(lex)
+			segment=[]
+			body=None
+			tokens=iter(args+[';'])
+			for token in tokens:
+				if token in (';','&&','|','||','&'):
+					if segment and segment[0]=='cd' and len(segment)>1:
+						cwd/=segment[-1]
+					else:
+						for name in command_targets(segment,body):
+							if name:yield cwd/name
+					segment=[]
+					body=None
+				elif token in ('>','>>','&>','&>>','<','>&','<<'):
+					target=next(tokens,'')
+					if token=='<<':
+						payload=[]
+						for row in lines:
+							if row.lstrip('\t')==target.lstrip('-'):break
+							payload.append(row)
+						body='\n'.join(payload)
+					elif '>' in token and token!='>&' and target and target!=';':
+						yield cwd/target
+				else:segment.append(token)
+	except (ValueError,IndexError,RecursionError,OSError):return
 
 
 class Changes:
-	def __init__(self):
+	def __init__(self, *, attributed_only=False):
+		self.attributed_only=attributed_only
 		self.started_at=time.time_ns()
 		self.root=Path.cwd()
 		self.seen={}
@@ -178,10 +271,13 @@ class Changes:
 		except (OSError,ValueError,RuntimeError):
 			return None
 
-	def index(self):
+	def index(self,targets=None):
 		result={}
 		if self.head:
-			raw=git('status', '--porcelain=v1', '--no-renames', '-z', '-uall', '--', '.')
+			# Avoid rescanning a whole repository for a handful of targets.
+			# Keep argv bounded even when a patch touches many files.
+			paths=sorted(targets) if targets and sum(len(p)+1 for p in targets)<7000 else ['.']
+			raw=git('--literal-pathspecs','status','--porcelain=v1','--no-renames','-z','-uall','--',*paths)
 			names=(s[3+len(self.prefix):] for s in raw.decode(errors='replace').split('\0')
 					 if s and s[3:].startswith(self.prefix))
 		else:
@@ -189,6 +285,7 @@ class Changes:
 			self.limit |= partial
 			return rows
 		for name in names:
+			if targets is not None and name not in targets:continue
 			if len(result) >= 3000:
 				self.limit=True
 				break
@@ -206,22 +303,26 @@ class Changes:
 		return result
 
 	def note_activity(self, event):
-		if event.get('type') in ('commandExecution','Bash'):
-			paths=redirects(event)
-		elif event.get('type') in ('Edit','Write','MultiEdit','fileChange'):
-			paths=[event.get('path'),event.get('file_path'),*event.get('files',[])]
+		if event.get('status') in ('failed','declined','denied'):return
+		if event.get('cwd') and not isinstance(event['cwd'],str):return
+		if event.get('type') in ('commandExecution','Bash','PowerShell'):
+			paths=(str(p) for p in shell_targets(event) if not re.search(r'[$<>`*?\[\]{}|&]',str(p)))
+		elif event.get('type') in ('Edit','Write','MultiEdit','fileChange','NotebookEdit'):
+			paths=[event.get('path'),event.get('file_path'),event.get('notebook_path')]
+			if isinstance(event.get('files'),list):paths.extend(event['files'])
 		else:return
 		for path in paths:
 			if not isinstance(path,str): continue
 			try:
 				p=Path(path)
+				if not p.is_absolute() and event.get('cwd') and event.get('type') not in ('commandExecution','Bash','PowerShell'):
+					p=Path(event['cwd'])/p
 				name=p.resolve().relative_to(self.root).as_posix()
 				if p.is_symlink() or name in self.explicit: continue
 				if self.head:
 					self.explicit.add(name)
 					continue
 				if set(Path(name).parts) & SKIP_DIRS or name.rsplit('.',1)[-1].lower() in BINARY_EXT: continue
-				if event.get('status')=='failed': continue
 				self.explicit.add(name)
 				if name in self.before or name in self.previous or event.get('status') not in ('inProgress','started'): continue
 				try: st=p.stat()
@@ -237,10 +338,17 @@ class Changes:
 			except (OSError,ValueError,RuntimeError): pass
 
 	def refresh(self, *, background=False):
-		now=self.index()
+		# Events arrive on the CLI reader thread. Snapshot the targets before
+		# reading files so a concurrent new edit is picked up on the next scan.
+		explicit=self.explicit.copy()
+		if self.attributed_only and not explicit:return
+		if self.attributed_only:
+			now=self.index(explicit) if self.head else {}
+		else:
+			now=self.index()
 		direct=set()
 		if not self.head:
-			direct=(self.explicit | self.previous.keys()) - now.keys()
+			direct=(explicit | self.previous.keys()) - now.keys()
 			for name in direct:
 				p=Path(name)
 				try:
@@ -248,7 +356,8 @@ class Changes:
 					st=p.stat()
 					now[name]=(st.st_mtime_ns,st.st_size)
 				except (OSError,ValueError,RuntimeError): pass
-		changed={n: now.get(n, False) for n in self.start.keys() | now.keys()
+		candidates=explicit if self.attributed_only else self.start.keys() | now.keys()
+		changed={n: now.get(n, False) for n in candidates
 				   if now.get(n, False) != self.start.get(n, False)}
 		if not self.head:
 			for name in list(changed):
@@ -257,30 +366,30 @@ class Changes:
 					except FileNotFoundError: continue
 					except OSError: pass
 					del changed[name]
-				elif name not in self.start and self.initial_limit and name not in self.explicit:
+				elif name not in self.start and self.initial_limit and name not in explicit:
 					if now[name][0] < self.started_at: del changed[name]
 		for name in list(changed):
 			old=self.before.get(name)
-			if (name not in self.explicit and old and b'"hostname"' in old and
+			if (name not in explicit and old and b'"hostname"' in old and
 					b'"timestamp"' in old and telemetry_refresh(old,self.read(name))):
 				del changed[name]
-		if changed == self.previous and self.reported_explicit==len(self.explicit):
+		if changed == self.previous and self.reported_explicit==len(explicit):
 			return
 		# Training logs can change on every scan. Each preview contains all
 		# snapshots, even when only one log grew. Coalesce these refreshes
 		# after a burst, without dropping new files, code edits or the last scan.
 		if (background and time.monotonic()<self.next_preview
-				and self.reported_explicit==len(self.explicit)
+				and self.reported_explicit==len(explicit)
 				and changed.keys()==self.previous.keys()
-				and all(changed[n]==self.previous[n] for n in self.explicit if n in changed)):
+				and all(changed[n]==self.previous[n] for n in explicit if n in changed)):
 			return
-		self.reported_explicit=len(self.explicit)
+		self.reported_explicit=len(explicit)
 		timestamp=time.time_ns()
 		self.order={n:(self.order[n] if n in self.previous and self.previous[n]==stamp
 						 else stamp[0] if stamp else timestamp) for n,stamp in changed.items()}
 		self.previous=changed
 		picked=sorted(changed,key=lambda n: (self.order[n],n) if self.head else
-						(n in self.explicit, -priority(n)[0], self.order[n],n))
+						(n in explicit, -priority(n)[0], self.order[n],n))
 		stamps={n:changed[n] for n in picked[-50:]}
 		self.seen=stamps
 		changes=[]
@@ -288,7 +397,11 @@ class Changes:
 		snapshot_budget=240000
 		for name in reversed(stamps):
 			old=self.before.get(name)
-			if name not in self.start and name not in direct and not (self.limit if self.head else self.initial_limit):
+			# A direct stat can be a new path or an old file outside the
+			# initial index. Never assume a blank baseline for the latter.
+			fresh=(self.attributed_only and name in direct and now.get(name) and now[name][0]>=self.started_at
+				   and '.next' not in Path(name).parts)
+			if name not in self.start and (name not in direct or fresh) and not (self.limit if self.head else self.initial_limit):
 				old=b''
 				if self.head:
 					ref=self.head + ':' + self.prefix + name
@@ -298,11 +411,11 @@ class Changes:
 						pass
 			exists=Path(name).exists()
 			new=self.read(name) if exists else b''
-			if self.head and name not in self.start and name not in self.explicit and telemetry_refresh(old,new):
+			if self.head and name not in self.start and name not in explicit and telemetry_refresh(old,new):
 				continue
 			if old == new and old is not None and (old or exists == (name in self.start)):
 				continue
-			change=dict(file=name, attributed=name in self.explicit, stamp=str(self.order[name]), deleted=not exists, patch='', added=0, removed=0)
+			change=dict(file=name, attributed=name in explicit, stamp=str(self.order[name]), deleted=not exists, patch='', added=0, removed=0)
 			if old is not None and new is not None and b'\0' not in old + new and budget > 0:
 				a, b=[v.decode(errors='replace').splitlines() for v in (old, new)]
 				rows=list(difflib.unified_diff(a, b, n=2, lineterm=''))[2:]
@@ -316,7 +429,7 @@ class Changes:
 					change['snapshot']=[v.decode(errors='replace') for v in (old, new)]
 					snapshot_budget -= len(old) + len(new)
 			changes.append(change)
-		preview=dict(changes=changes[::-1],overflow=picked[:-50],ownedOverflow=[n for n in picked[:-50] if n in self.explicit])
+		preview=dict(changes=changes[::-1],overflow=picked[:-50],ownedOverflow=[n for n in picked[:-50] if n in explicit])
 		size=emit(**preview)
 		if background and size:
 			self.preview_bytes+=size
@@ -1772,7 +1885,7 @@ def main():
 			emit(catalog={'models':models,'fallback':any(m.get('fallback') for m in models),**extras})
 		return
 	try:
-		tracker=None if request.get('login') or request.get('query') else Changes()
+		tracker=None if request.get('login') or request.get('query') else Changes(attributed_only=True)
 	except Exception:
 		tracker=None
 		emit(warning='File comparison unavailable')
@@ -1914,6 +2027,12 @@ def main():
 				if request.get('agent')=='claude':
 					parent=data.get('parent_tool_use_id')
 					if parent:
+						# Nested tool calls are part of this turn, even when their
+						# presentation is folded into the subagent card.
+						if tracker and data.get('type')=='assistant':
+							for block in (data.get('message') or {}).get('content',[]):
+								if isinstance(block,dict) and block.get('type')=='tool_use' and isinstance(block.get('input'),dict):
+									tracker.note_activity({**block['input'],'type':block.get('name'),'status':'started'})
 						event=actions.get(parent)
 						if event and event['type']=='subagent' and data.get('type')=='assistant':
 							text='\n'.join(str(b.get('text','')) for b in (data.get('message') or {}).get('content',[])

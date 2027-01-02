@@ -6,7 +6,7 @@ import {workspaceWindow} from '/out/workspace-switch.js';
 import {chatCode} from '/out/chat-code.js';
 import {createBotShelf} from '/out/bots.js';
 import {chatLayout} from '/out/chat-layout.js';
-import {timeline,transcriptRows,previews,previewCard,deniedAction} from '/out/activity.js';
+import {timeline,transcriptRows,previews,previewCard,deniedAction,expandActions,activityLocation} from '/out/activity.js';
 const peer=window.frameElement?.chatPeer;
 const paneKey=peer?'secondary:':'';
 let chatSession=peer?{}:sessionStorage;
@@ -4878,7 +4878,33 @@ $('pendingToggle').onclick = () => {
 	togglePending(collapsed);
 	localStorage.pendingExpanded = String(!collapsed);
 };
+// Older workers stored unrelated workspace changes in the transcript.
+// Never accept or revert those snapshots to clean up the view. The activity
+// parser can still verify explicit shell writes missing the old attribution flag.
+const ambientReviews=new Set();
+let initialReviews;
+function scopeTurnChanges(t){
+	if(!t.changes?.some(c=>c.attributed===false))return;
+	const written=new Set();
+	const actions=Object.values(t.activities||{}).filter(a=>!deniedAction(a));
+	for(const {event,step} of expandActions(actions,[],active.root)){
+		if(step.kind!=='edit'||step.remoteHost)continue;
+		const path=activityLocation(step,event,active.root)?.file;
+		if(path)written.add(path);
+	}
+	t.changes=t.changes.filter(c=>{
+		if(c.attributed!==false||written.has(c.file))return true;
+		if(c.reviewId)ambientReviews.add(c.reviewId);
+		return false;
+	});
+}
+function pruneAmbientReviews(){
+	if(ambientReviews.size&&pendingReviews.some(c=>ambientReviews.has(c.reviewId)))
+		updateReviews({reviews:pendingReviews,limit:50,automatic:autoCount});
+}
 function clearReviewScope(){
+	ambientReviews.clear();
+	initialReviews=null;
 	reviewGeneration++;
 	autoCount=undefined;
 	for(const done of restorePending.values())done(null);
@@ -4900,6 +4926,7 @@ function syncLegacyReviews(){
 }
 function updateReviews({ reviews, limit, automatic },switching=false) {
 	reviewReady = true;
+	if(ambientReviews.size)reviews=reviews.filter(c=>!ambientReviews.has(c.reviewId));
 	const ids = new Set(reviews.map((c) => c.reviewId));
 	const prev = new Set(pendingReviews.map((c) => c.reviewId));
 	if (pendingReviews.some((c) => !ids.has(c.reviewId))) {
@@ -6458,7 +6485,11 @@ function connect() {
 		if('reviewSession' in msg&&msg.reviewSession!==(selected||null))return;
 		if(msg.reviews){
 			if(!('reviewSession' in msg)){legacyReviews=msg;return syncLegacyReviews();}
-			legacyReviews=null;return updateReviews(msg);
+			legacyReviews=null;
+			// The server sends the review list before the matching history.
+			// Wait for its turn metadata before enabling Accept/Reject all.
+			if(loadingChat&&msg.reviewSession){initialReviews=msg;return;}
+			return updateReviews(msg);
 		}
 		if(msg.reviewId&&msg.pair&&!pendingReviews.some(c=>c.reviewId===msg.reviewId))return;
 		if(msg.catalog||msg.catalogRequest||typeof msg.warning==='string'&&msg.warning.startsWith('Unable to load catalog')){
@@ -6597,6 +6628,11 @@ function connect() {
 			busy = s.running;
 			showRecovery(s);
 			conversation = s.turns;
+			ambientReviews.clear();
+			for(const turn of conversation)scopeTurnChanges(turn);
+			if(initialReviews?.reviewSession===s.id)updateReviews(initialReviews);
+			else pruneAmbientReviews();
+			initialReviews=null;
 			if(!busy||conversation.length>1)labelFirstAnswer(s,conversation[0]);
 			if(s.agent==='agy')recoverAgyReplies(true);
 			if(s.agent==='codex')recoverCodexHistory(conversation.slice(-16));
@@ -6622,6 +6658,8 @@ function connect() {
 		if(!msg.session.running)sessionElement('runningChats')?.refresh?.();
 		const t = msg.turn,
 			prev = conversation.at(-1);
+		scopeTurnChanges(t);
+		pruneAmbientReviews();
 		if(prev?.id===t.id&&prev.recoveredReply&&agyReplyPrefix(prev.recoveredReply,prev.replyPositions,visibleAnswer(t).trim())){
 			t.answer=prev.recoveredReply;t.partial='';t.recoveredReply=prev.recoveredReply;t.fromTranscript=true;
 		}

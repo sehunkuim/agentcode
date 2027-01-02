@@ -170,6 +170,16 @@ try{
   assert.deepEqual((await c.read(m=>m.reviewSession===id)).reviews,[]);
   return {id,job:current()};
  };
+ // Replay an older worker with no competing chat in the workspace.
+ const solo=await openReview(left);
+ solo.job.output({changes:[{file:'unrelated.py',attributed:false,patch:'+background'},
+  {file:'ours.csv',attributed:true,patch:'+metric'}],overflow:['external.log'],ownedOverflow:[]});
+ solo.job.output({message:'done'});solo.job.emit('close',0);
+ const snapshot=await left.read(m=>m.reviewSession===solo.id&&m.reviews?.length);
+ assert.deepEqual(snapshot.reviews.map(c=>c.file),['ours.csv']);
+ assert.equal(snapshot.automatic,0);
+ assert.deepEqual(sessions.get(solo.id).turns.at(-1).changes.map(c=>c.file),['ours.csv']);
+ console.log('PASS one chat ignores background changes and unowned overflow in replay');
  const review_one=await openReview(left),review_two=await openReview(right);
  for(const [s,value] of [[review_one,'A'],[review_two,'B']]){
   s.job.output({changes:[{file:'main.py',attributed:true,patch:'+'+value,snapshot:['base',value]},

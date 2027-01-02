@@ -512,19 +512,9 @@ function run(s,r){
  const ticket=!login&&s.host!=='Local'?saveTicket(s):undefined;
  watchTurn(s,t,cfg,login,checkpoint,ticket);
 }
-// Two scanners in the same folder observe each other's writes. During
-// overlap, attribute only paths reported by this turn's tools.
-const scanning=new Map();
 function watchTurn(s,t,cfg,login,checkpoint,ticket){
  const versions=new Map();
  const proc=bridge(s.host);
- const folder=JSON.stringify([s.host,s.host==='Local'?s.root.toLowerCase():s.root]);
- const peers=scanning.get(folder)||new Set();
- const scan={overlap:false};
- if(!login){
-  for(const other of peers)other.overlap=scan.overlap=true;
-  peers.add(scan);scanning.set(folder,peers);
- }
  if(ticket)proc.durable=ticket;
  s.proc=proc;s.running=true;broadcast(s);
  let timer,diagnostic='';
@@ -595,8 +585,10 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
    }
    if(event.changes){
     const q=queueFor(s);
-    const changes=scan.overlap?event.changes.filter(c=>c.attributed!==false||versions.get(c.file)===(c.stamp??c.patch)):event.changes;
-    q.ingest(s,t,changes,versions,scan.overlap?event.ownedOverflow:event.overflow);
+    // Old SSH workers may replay a whole directory scan. A single open
+    // chat can still share its working tree with builds and training jobs.
+    const changes=event.changes.filter(c=>c.attributed!==false);
+    q.ingest(s,t,changes,versions,event.ownedOverflow??[]);
     notifyReviews(q);
    }
    if(event.warning)t.warning=event.warning;
@@ -613,7 +605,6 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
   }catch{}
  });
  proc.on('close',code=>{
-  if(peers.delete(scan)&&!peers.size)scanning.delete(folder);
   if(ticket){
    if(code!==255||proc.missing)discardTicket(s.id);
    else t.warning='SSH 연결을 복구하지 못했습니다. 서비스 재시작 시 같은 작업을 조회합니다.';

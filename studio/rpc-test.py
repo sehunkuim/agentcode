@@ -57,6 +57,8 @@ def fixture():
         'language':dict(answers=['Python']),'theme':dict(answers=['Custom theme'])}))
     send(id='cancel',method='item/tool/requestUserInput',params=dict(questions=questions))
     send(method='serverRequest/resolved',params=dict(threadId='fake-thread',requestId='cancel'))
+    pathlib.Path('background.py').write_text('unrelated\n')
+    send(method='item/started',params={'item':{'type':'fileChange','id':'edit1','changes':[{'path':'sample.py'}]}})
     pathlib.Path('sample.py').write_text('a = 3\n')
     cmd=dict(type='commandExecution',id='foo',command='cat sample.py')
     thought=dict(type='reasoning',id='r1',text='sensitive test content',content=['sensitive test content'])
@@ -114,7 +116,7 @@ if __name__=='__main__':
             assert pathlib.Path(root,'.released').exists()
             assert {'message':'File updated'} in events
             assert {'message':'![Generated image](C:/project/a%20b.png)'} in events
-            assert [e['activity']['textOffset'] for e in events if 'activity' in e]==[0,0,12]
+            assert [e['activity']['textOffset'] for e in events if 'activity' in e]==[0,0,0,12]
             assert [e['phase'] for e in events if 'phase' in e]==['thinking','waiting','terminalWait']
             assert 'sensitive test content' not in str(events)
             assert [e['summaryUpdate']['text'] for e in events if 'summaryUpdate' in e]==['Public','Public summary']
@@ -122,6 +124,7 @@ if __name__=='__main__':
             assert next(e['activity']['output'] for e in events if e.get('activity',{}).get('status')=='completed' and e['activity']['id']=='foo')=='a'*3196+'tail'
             assert {'delta':'File '} in events
             assert [e['clear'] for e in events if 'clear' in e]==[81,'ask','cancel']
+            assert not any(c['file']=='background.py' for e in events for c in e.get('changes',[]))
             assert any(c['file']=='sample.py' and '+a = 3' in c['patch'] for e in events for c in e.get('changes',[]))
             print('PASS RPC model/effort, image, approval, stream, diff, immediate unload, unsubscribe before EOF')
 
