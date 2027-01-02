@@ -17,7 +17,7 @@ Windows PowerShell에서 이 디렉터리의 `./start.ps1`을 실행한 뒤 [개
 - 브라우저 UI와 Code - OSS 연결은 `client.js`, `app.ts`, `compatible.patch`에서 처리합니다.
 - 대화, 작업 대기열과 백그라운드 세션은 `chat.mjs`, `turn.py`, `rpc.py`에서 관리합니다.
 - SSH 호스트와 프로필은 `backend.mjs`, `ssh-auth.mjs`를 사용합니다. `ports.mjs`는 로컬 포트와 SSH 터널의 생명주기를 관리합니다.
-- 원격 파일 작업과 체크포인트는 `files.py`, `reviews.mjs`를 확인하세요. 여러 프로세스가 같은 폴더를 수정하면 다른 작업의 변경도 보일 수 있습니다.
+- 원격 파일 작업과 체크포인트는 `files.py`, `reviews.mjs`를 확인하세요. 채팅에서는 해당 요청의 쓰기 대상만 추적합니다. 실행 중 동적으로 생성한 경로는 누락될 수 있습니다.
 
 ## 참고한 구현
 

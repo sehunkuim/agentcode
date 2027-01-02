@@ -12,16 +12,18 @@ A Windows IDE for working with Codex, Claude Code and Antigravity CLI in local f
 ## Quick start
 
 1. Install Python 3.11+ on PATH, Git and WebView2 Runtime. For SSH, install Windows OpenSSH Client and make sure Python 3 is available on the host.
-2. Check the unsigned installer's SHA-256 against the release using `Get-FileHash .\agentcode-Setup-x64.exe`. Run the installer on Windows x64. Node.js is included. The Python and Jupyter add-on is optional. Setup leaves an existing installation untouched.
+2. Check the unsigned installer's SHA-256 against the release using `Get-FileHash .\agentcode-Setup-x64.exe`. Run the installer on Windows x64. Node.js is included. The Python and Jupyter add-on is optional. Setup starts with an empty workspace and reads your own SSH configuration. It exits if the installation folder already exists.
 3. Open a local folder or choose a host in the left rail. Install your preferred agent CLI on the machine running the task. Select an account at the bottom and sign in. The CLI, credentials and subscriptions are separate. Providers may process submitted text and files according to their terms.
 
 ## Work across two sessions
+
+Open history in either column to search from the center of the window. The chosen conversation opens in that column. Ungrouped sessions stay on their original host. Projects can include sessions across hosts.
 
 ![Side-by-side chats with a diff and a Mermaid diagram](docs/images/split.png)
 
 - Split the chat into two adjustable columns or switch sessions while a reply is streaming. The original task continues in the background. Unsent text and images stay in that pane's memory until the window closes.
 - Press **Enter** to queue a follow-up. **Send now** and **Ctrl+Enter** skip confirmation. If the current turn cannot accept a follow-up, AgentCode stops that turn and sends the selected message first.
-- Review tool activity and changed lines. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
+- Review tool activity and changed lines. Chat reviews use write targets reported by the agent. Scripts that compute paths dynamically may not appear. Folders without Git can use checkpoints. Large folders and files may have partial comparisons. Keep separate backups and use separate worktrees for concurrent edits.
 - Click an HTTP or HTTPS link to choose Simple Browser or the system browser. In an SSH workspace, remote loopback links use the **Ports** panel's forwarding mechanism. Forwarding only listens on the local loopback address. On Windows, localhost previews use a separate WebView2 profile inside the editor. You may need to sign in again. In the web version, open sites that block embedding in the system browser.
 - Open HWPX, DOCX, XLSX or PPTX files up to 16 MiB from a local or SSH workspace to preview text and tables. The viewer is read-only. It omits embedded media and may omit formulas or change the layout. Encrypted documents and legacy HWP files are unsupported.
 - Paste or drop up to six PNG, JPEG, GIF or WebP images per message, each up to 16 MiB. Switching conversations or accounts during upload cancels the send.

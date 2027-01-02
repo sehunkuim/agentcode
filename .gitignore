@@ -18,3 +18,25 @@ studio/install.json
 *.sqlite*
 *.local
 .vscode/
+
+# Local identities and private runtime state
+.ssh/
+.agentcode/
+.agcode/
+.codex/
+.claude/
+.gemini/
+ssh-turns/
+*.ppk
+*.p12
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+known_hosts
+authorized_keys
+connection.token
+credentials.json
+auth.json
+.npmrc
+.netrc

@@ -27,6 +27,9 @@ The first two commands run independently. The browser tests require Chrome and t
 
 ```powershell
 node.exe queue-ws-test.mjs
+python.exe -B turn-ownership-test.py
+node.exe review-stream-test.mjs
+node.exe history-host-scope-test.mjs
 node.exe --test ports-test.mjs
 node.exe session-switch-test.mjs
 node.exe session-switch-test.mjs --legacy

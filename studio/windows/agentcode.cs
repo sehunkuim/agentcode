@@ -13,8 +13,8 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("agentcode")]
 [assembly: AssemblyProduct("agentcode")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.13.0")]
+[assembly: AssemblyFileVersion("0.1.13.0")]
 class Agentcode : Form {
     readonly WebView2 view = new WebView2();
     readonly Label progress = new Label {
