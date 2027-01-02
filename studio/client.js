@@ -4568,7 +4568,7 @@ function openHistoryRow(s){
 	if(!hosts.includes(s.host))return notice('원래 SSH 서버를 복원한 뒤 다시 열어 주세요.');
 	if(s.native){
 		if(s.projectCopy&&s.agent==='agy'&&s.id&&profileChat===undefined)return routeHistory(s);
-		if(!s.projectCopy)return readRemote(s);
+		if(!s.projectCopy&&!projectOf(readProjects(),s))return readRemote(s);
 		return routeHistory({...s,projectRead:true});
 	}
 	routeHistory(s);
@@ -4763,6 +4763,8 @@ let historyDraw,openingThread;
 // Look up a single native ID. Don't rescan entire SSH histories on each token.
 const titleJobs=new Map(), titleChecks=new Map();
 const liveTitles=window.top.agentcodeSessionTitles??=new Map();
+// Keep inferred labels out of CLI metadata so a delayed rename always wins.
+const suggestedTitles=window.top.agentcodeSuggestedTitles??=new Map();
 const titleKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account||'',s.ref]);
 function readSessionTitle(s,owner){
 	const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4194':owner.url;
@@ -4832,8 +4834,11 @@ function watchSessionTitle(s,finished,turnId,refresh=false){
 	const job={key:k,turnId,finished,owner};
 	// Already named sessions still get one check on completion or re-opening.
 	const recent=last&&last.turnId!==turnId&&Date.now()-last.time<90000;
-	const delays=named||refresh?[550]:recent?(finished?[550,5000]:[6000]):
-		finished?[400,3000,10000,20000,45000]:[2200,9000,20000];
+	// Headless providers may never create an automatic name. Do not keep
+	// launching SSH readers for a missing title on each subsequent turn.
+	const delays=named||refresh?[550]:recent?(finished?[550,5000]:[6000]):provider==='agy'?
+		(finished?[400,3000,10000,20000,45000]:[2200,9000,20000]):
+		(finished?[400,3000,10000]:[4500]);
 	function current(){
 		const row=store.find(item=>item.id===id);
 		return titleJobs.get(id)===job&&chat===owner&&connected&&row&&!row.bot&&
@@ -4871,7 +4876,7 @@ function watchSessionTitle(s,finished,turnId,refresh=false){
 				publishTitle(row,name);
 				return stop();
 			}
-			if(finished&&provider!=='agy'&&delays.length===3){
+			if(finished&&!recent&&provider!=='agy'&&delays.length===1){
 				// Some versions only publish a name through thread/list.
 				loadRemoteHistory(active,provider);
 			}
@@ -4917,6 +4922,8 @@ function cliTitle(s){
 // Some headless CLI runs only store the prompt. Use a short local label
 // until a real name arrives. Never rewrite the transcript or CLI metadata.
 function provisionalTitle(s){
+	const inferred=s?.ref&&!s.bot&&suggestedTitles.get(titleKey(s));
+	if(inferred)return inferred;
 	const raw=s?.title||'';
 	if(!raw||s.bot)return raw;
 	const text=raw.trim().split(/\r?\n/).find(Boolean)?.trim()||'';
@@ -4931,6 +4938,44 @@ function provisionalTitle(s){
 }
 function displayTitle(data,s){
 	return sessionAlias(data,s)||cliTitle(s)||provisionalTitle(s);
+}
+// Use a descriptive heading from the first answer, or the task/file in the
+// request. Do not use code, URLs, paths or status lines as answer headings.
+function firstTurnLabel(s,t){
+	const prompt=(t.prompt||'').trim().slice(0,1024);
+	const reply=(t.answer||'').slice(0,4096).replace(/```[\s\S]*?(?:```|$)/g,'');
+	const base=provisionalTitle({...s,ref:undefined,title:prompt||s.title});
+	if(!base||/^(가벼운 인사|감사 인사)$/.test(base))return base;
+	const clean=text=>text.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[`*#~]+/g,' ').replace(/\s+/g,' ').trim();
+	const generic=/^(?:이거|이것|이\s*(?:파일|코드|부분|내용|프로젝트)|여기|저거|이거는|관련해서|좀|한번|다시|그냥|계속|확인|분석|수정|정리|설명|진행|검토|고쳐|해|줘|봐|주세요|보자|부탁해|\s|[.!?])+$/u;
+	const vague=generic.test(base)||/^(?:continue|check this|fix (?:it|this)|review this)$/i.test(base);
+	const headings=[...reply.matchAll(/^[ \t]*(?:#{1,4}[ \t]+|\*\*)([^\r\n]+)$/gm)];
+	for(const [,line] of headings){
+		const name=clean(line).replace(/^(?:\d+[.)]\s*|(?:분석 결과|수정 내용|요약)\s*[:·-]\s*)/,'');
+		if(name.length<5||name.length>46||/[\/\\=<>{}]|https?:|(?:습니다|세요|합니다)[.!]?$/i.test(name))continue;
+		if(/^(?:주요 |전체 |최종 |현재 |핵심 )?(?:변경|수정|적용|분석|확인|작업|실행|테스트|검증|진행|문제|해결|원인|요약|개선)(?: 내용| 사항| 방법| 결과| 요약| 상황| 현황| 정리| 및 해결)?$/.test(name))continue;
+		if(vague||base.length>32||name.split(/\s+/).some(word=>word.length>1&&prompt.includes(word)))return name;
+	}
+	const file=(prompt+(vague?'\n'+reply:'')).match(/(?:^|[\s/\\`[(])([\w.-]{1,55}\.(?:py|ts|tsx|js|jsx|mjs|go|rs|java|cpp|sh|ipynb|md|csv|json|yaml))\b/i)?.[1];
+	if(vague&&file)return file+' · '+(base.match(/수정|분석|검토|정리|설명|확인/)?.[0]||'검토');
+	const task=base.split(/\r?\n/).map(x=>x.trim()).find(x=>x&&!/^(```|https?:\/\/|[<[{])/i.test(x))||'';
+	const short=task.replace(/^\s*[-#>*]+\s*/,'').replace(/(?:이유(?:가)?\s*뭐(?:야|지)|왜\s*(?:이래|그런거야))[\s?.]*$/u,'원인 분석')
+		.replace(/(?:안\s*되(?:는데|네|고|요)?|안\s*돼(?:요)?|안\s*됨|안\s*하(?:는데|네))\s*(?=원인 분석|$)/u,'오류 ')
+		.replace(/\s*(?:할 수 있(?:어|나)|가능해|알려\s*줘|어떻게 해|해\s*줄래)[\s?.]*$/u,'')
+		.replace(/\s+/g,' ').trim();
+	return short.length>44?short.slice(0,42).replace(/\s+\S{0,9}$/u,'')+'…':short||base.slice(0,44);
+}
+function labelFirstAnswer(s,t){
+	if(!s.ref||s.bot||!t||t.login||t.error||t.stopped||!t.answer||cliTitle(s))return;
+	const k=titleKey(s);
+	// The oldest turn of a truncated history may not be turn one.
+	// Preserve independent titles supplied by older chat services too.
+	if(suggestedTitles.has(k)||!t.prompt||(s.title&&!t.prompt.startsWith(s.title)))return;
+	const name=firstTurnLabel(s,t);
+	if(!name)return;
+	if(suggestedTitles.size>=512)suggestedTitles.delete(suggestedTitles.keys().next().value);
+	suggestedTitles.set(k,name);
+	notifyTitles(new Set([k]));
 }
 function rememberThreads(w,agent,threads,priorNames){
 	const scope=shelf.scope();
@@ -5451,12 +5496,21 @@ function folderActions(group,head,toggle,f,restore){
 		if(!e.repeat)run(e.key==='F2'?rename:remove);
 	};
 }
-function startProject(folder){
+function startProject(folder,provider){
 	if(!shelf.canSwitchChat('chat'))return;
+	if(provider&&provider!==agent.value&&shelf.scope().bot)return notice('봇에 지정된 에이전트만 사용할 수 있습니다.');
 	if($('popup').open)$('popup').close();
 	folded.delete(folder.id);
 	projectSearch.value='';
-	reset();
+	if(provider&&provider!==agent.value){
+		// A project creates a blank chat in the selected provider's account.
+		// Never restore a previous thread or carry its native ID into this send.
+		agent.value=provider;
+		localStorage[paneKey+'agent']=provider;
+		shelf.providerChanged();
+		changeIdentity(false);
+		draft.value='';setContext(null);clearImages();input();
+	}else reset();
 	draftProject=folder.id;
 	drawRail();
 	dismissRail();
@@ -5535,7 +5589,7 @@ function drawRail(){
 		}
 		expand(!!query||!folded.has(f.id));
 		if(f.id&&f.id===draftProject&&!selected){
-			const fresh=button(list,'새 세션',()=>{dismissRail();draft.focus();});
+			const fresh=button(list,'새 세션 · '+agents[agent.value],()=>{dismissRail();draft.focus();});
 			fresh.setAttribute('aria-current','true');
 			icon(fresh,'send');
 		}
@@ -5810,7 +5864,7 @@ function showHistory(organizeCurrent=false) {
 				icon(b,mark);
 				if(mark!=='trash')el('span',text,b);
 			};
-			action('새 세션','plus',()=>startProject(current));
+			action('새 세션','plus',()=>startProject(current,provider));
 			action('새 폴더','folderAdd',()=>nameProject(null,null,current));
 			action('이름 변경','rename',()=>nameProject(current));
 			action('프로젝트 삭제','trash',()=>removeProject(current));
@@ -5968,6 +6022,8 @@ $('more').onclick = () => {
 	});
 };
 function changeIdentity(restore=true,accountSwitch=false){
+	// Switching the composer or account while drafting is still a new project chat.
+	if(accountSwitch&&draftProject&&!selected)restore=false;
 	legacyReviews=null;clearReviewScope();
 	leaveSession();
 	rememberProvider();
@@ -6214,6 +6270,7 @@ function connect() {
 			busy = s.running;
 			showRecovery(s);
 			conversation = s.turns;
+			if(!busy||conversation.length>1)labelFirstAnswer(s,conversation[0]);
 			if(s.agent==='agy')recoverAgyReplies(true);
 			if(s.agent==='codex')recoverCodexHistory(conversation.slice(-16));
 			syncLegacyReviews();
@@ -6261,6 +6318,7 @@ function connect() {
 		if(t.login&&!busy&&!t.error)loadCatalog(true);
 		if (t.id === prev?.id) conversation.pop();
 		conversation.push(t);
+		if(!busy&&conversation.length===1)labelFirstAnswer(msg.session,t);
 		if(msg.session.agent==='agy')recoverAgyReplies(!busy);
 		if(msg.session.agent==='codex'&&!busy)recoverCodexHistory([t]);
 		if(legacyReviews&&(t.changes.length||prev?.changes?.length))syncLegacyReviews();
