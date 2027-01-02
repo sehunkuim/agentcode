@@ -4850,7 +4850,8 @@ let historyDraw,openingThread;
 const titleJobs=new Map(), titleChecks=new Map();
 const liveTitles=window.top.agentcodeSessionTitles??=new Map();
 // Keep inferred labels out of CLI metadata so a delayed rename always wins.
-const suggestedTitles=window.top.agentcodeSuggestedTitles??=new Map();
+const labelStorage='agentcode.generatedLabels.v2';
+const suggestedTitles=window.top.agentcodeSuggestedTitles??=restoreLabels();
 const titleKey=s=>JSON.stringify([s.host,s.root,s.agent,s.account||'',s.ref]);
 function readSessionTitle(s,owner){
 	const url=profileChat===undefined&&location.port==='4173'?'ws://127.0.0.1:4194':owner.url;
@@ -4880,7 +4881,7 @@ function cacheTitle(s,name){
 	if(!s?.ref||s.bot||typeof name!=='string')return false;
 	name=name.replace(/\s+/g,' ').trim().slice(0,120);
 	const k=titleKey(s);
-	if(!name||liveTitles.get(k)===name)return false;
+	if(!name||promptPreview(s,name)||liveTitles.get(k)===name)return false;
 	if(!liveTitles.has(k)&&liveTitles.size>=512)liveTitles.delete(liveTitles.keys().next().value);
 	liveTitles.set(k,name);
 	return true;
@@ -4958,7 +4959,7 @@ function watchSessionTitle(s,finished,turnId,refresh=false){
 			}
 			// A live rename while this request was in flight wins.
 			if(liveTitles.get(k)!==before)return stop();
-			if(name&&name!==row.title){
+			if(name&&!promptPreview(row,name)){
 				publishTitle(row,name);
 				return stop();
 			}
@@ -4997,71 +4998,107 @@ function loadRemoteHistory(w=active,only){
 function cliTitle(s){
 	if(!s?.ref||s.bot)return '';
 	const cached=liveTitles.get(titleKey(s));
-	if(cached)return cached;
+	if(cached&&!promptPreview(s,cached))return cached;
 	const result=remoteThreads.get(key(s)+s.agent);
 	if(result&&(s.account||'')===(result.account||'')){
 		const row=result.byRef.get(s.ref);
-		if(row?.title&&row.named!==false&&(!s.id||row.title!==s.title))return row.title;
+		if(row?.title&&row.named!==false&&(!s.id||!promptPreview(s,row.title)))return row.title;
 	}
-	return s.nativeTitle&&(s.projectCopy||s.nativeTitle!==s.title)?s.nativeTitle:'';
+	return s.nativeTitle&&!promptPreview(s,s.nativeTitle)?s.nativeTitle:'';
 }
-// Some headless CLI runs only store the prompt. Use a short local label
-// until a real name arrives. Never rewrite the transcript or CLI metadata.
-function provisionalTitle(s){
-	const inferred=s?.ref&&!s.bot&&suggestedTitles.get(titleKey(s));
-	if(inferred)return inferred;
-	const raw=s?.title||'';
-	if(!raw||s.bot)return raw;
-	const text=raw.trim().split(/\r?\n/).find(Boolean)?.trim()||'';
-	const plain=text.replace(/[!?.~…ㅋㅎㅜㅠ\s👋🙂😊]+$/gu,'').trim();
-	if(/^(?:안녕(?:하세요|하십니까|하세용|하세여)?|ㅎㅇ|하이|반가워(?:요)?|헬로|hi|hello|hey)(?:\s*(?:there|친구|클로드|코덱스|codex|claude|antigravity))?$/iu.test(plain))return '가벼운 인사';
+// Distinguish a CLI name from the first-prompt preview (the service keeps
+// only the first 54 UTF-16 characters, but some providers echo much more).
+function promptPreview(s,name){
+	if(!name||!s?.title||s.projectCopy)return false;
+	const normalized=v=>v.replace(/\s+/g,' ').trim();
+	const raw=normalized(s.title),other=normalized(name);
+	return other===raw||(s.title.length===54&&raw&&other.startsWith(raw));
+}
+function restoreLabels(){
+	try{
+		const rows=JSON.parse(localStorage.getItem(labelStorage)||'[]');
+		return new Map(rows.slice(-256).filter(row=>Array.isArray(row)&&row.length===2&&
+			typeof row[0]==='string'&&typeof row[1]==='string'&&row[1].length<=80));
+	}catch{return new Map();}
+}
+function saveLabel(k,name){
+	if(name)suggestedTitles.set(k,name);else suggestedTitles.delete(k);
+	while(suggestedTitles.size>256)suggestedTitles.delete(suggestedTitles.keys().next().value);
+	try{localStorage.setItem(labelStorage,JSON.stringify([...suggestedTitles]));}catch{}
+	notifyTitles(new Set([k]));
+}
+if(window===window.top)window.addEventListener('storage',e=>{
+	if(e.key!==labelStorage)return;
+	const changed=new Set(suggestedTitles.keys());
+	suggestedTitles.clear();
+	for(const [k,v] of restoreLabels()){suggestedTitles.set(k,v);changed.add(k);}
+	notifyTitles(changed);
+});
+function titleSubject(text){
+	const line=text.trim().split(/\r?\n/,1)[0].replace(/^[#>*\s]+/,'').replace(/\s+/g,' ').trim();
+	const plain=line.replace(/[!?.~…ㅋㅎㅜㅠ\s👋🙂😊]+$/gu,'').trim();
+	if(/^(?:안녕(?:하세요|하십니까|하세용|하세여)?|ㅎㅇ|하이|반가워(?:요)?|반갑(?:습니다|다|네|노|구나|구먼)|헬로|hi|hello|hey)(?:\s*(?:there|친구|클로드|코덱스|codex|claude|antigravity))?$/iu.test(plain))return '가벼운 인사';
 	if(/^(?:감사(?:합니다|해요)?|고마워(?:요)?|thanks?(?: you)?|thank you)$/i.test(plain))return '감사 인사';
-	const prompt=text.replace(/^(?:혹시\s+|지금\s+|우선\s+|일단\s+|제발\s+)+/u,'')
-		.replace(/[.!?~…\s]+$/u,'').replace(/\s+(?:좀\s*)?(해\s*줘|해주세요|해\s*봐|부탁해요?)$/u,'')
-		.replace(/(수정|정리|분석|구현|설명|점검|추가|확인|개선|비교|검토|최적화|테스트|요약|작성|변경|해결)(?:을|를)?\s*(?:좀\s*)?해\s*(?:줘|주세요|봐|줄래)$/u,'$1')
-		.replace(/\s+(?:좀\s*)?(?:고쳐|고쳐줘|고쳐\s*주세요)$/u,' 수정');
-	return prompt.length>=3&&prompt!==text&&/[가-힣]/u.test(prompt)?prompt:raw;
+	const math=plain.match(/^[\d.()\s]+(?:[+\-*/×÷^%][\d.()\s]+)+(?:\s*=.*|\s+(?:계산|얼마|뭐|맞|정답).*)?$/u);
+	if(math)return '산술 계산 · '+plain.split(/[=가-힣]/,1)[0].trim().slice(0,30);
+	const question=plain.match(/^(.{1,36}?)(?:이란|란|이라는 건|이|가|는|은|의)?\s*(?:뭐|무엇)(?:야|지|냐|예요|에요|인가요|일까|일까요|이야|인지|인가|입니까|임)?(?:\s*(?:알려|설명)해?\s*줘)?$/u);
+	if(question&&question[1].trim().length)return question[1].trim()+'의 의미';
+	const definition=plain.match(/^(?:what(?:'s| is| are)|explain|define)\s+(.{2,40})$/i);
+	if(definition)return definition[1]+' explained';
+	const task=plain.replace(/^(?:(?:혹시|지금|우선|일단|제발|그냥)\s+)+/u,'')
+		.replace(/(?:이유(?:가)?\s*뭐(?:야|지)|왜\s*(?:이래|그런거야))$/u,'원인 분석')
+		.replace(/(?:안\s*되(?:는데|네|고|요)?|안\s*돼(?:요)?|안\s*됨|안\s*하(?:는데|네))\s*(?=원인 분석|$)/u,'오류 ')
+		.replace(/(수정|정리|분석|구현|설명|점검|추가|확인|개선|비교|검토|최적화|테스트|요약|작성|변경|해결|실행|설치|검색|조회|삭제|생성|연결|확대|축소)(?:을|를)?\s*(?:좀\s*)?(?:해|할|하|해\s*보|해봐|해주|해\s*주|해\s*볼)\s*(?:줘|주세요|봐|봐줘|줄래|볼까|까|까요|자|자고|실래요|면 돼)?$/u,'$1')
+		.replace(/\s+(?:좀\s*)?(?:고쳐|고쳐줘|고쳐\s*주세요)$/u,' 수정')
+		.replace(/\s+(?:좀\s*)?(?:만들어|만들어\s*줘|만들어\s*주세요)$/u,' 만들기')
+		.replace(/\s+(?:좀\s*)?(?:알려\s*줘|알려\s*주세요|설명해\s*줘)$/u,' 설명')
+		.replace(/\s+(?:좀\s*)?(?:해\s*줘|해주세요|해\s*봐|부탁해요?|해\s*줄래|가능해|할 수 있(?:어|나))$/u,'')
+		.replace(/\s+/g,' ').trim();
+	return task.length>=2?task:line;
+}
+function provisionalTitle(s){
+	const raw=s?.title||'';
+	if(!s||s.bot)return raw;
+	const inferred=s.ref&&suggestedTitles.get(titleKey(s));
+	if(inferred)return inferred;
+	if(!raw||s.projectCopy)return raw;
+	return titleSubject(raw)||raw;
 }
 function displayTitle(data,s){
 	return sessionAlias(data,s)||cliTitle(s)||provisionalTitle(s);
 }
-// Use a descriptive heading from the first answer, or the task/file in the
-// request. Do not use code, URLs, paths or status lines as answer headings.
 function firstTurnLabel(s,t){
 	const prompt=(t.prompt||'').trim().slice(0,1024);
 	const reply=(t.answer||'').slice(0,4096).replace(/```[\s\S]*?(?:```|$)/g,'');
-	const base=provisionalTitle({...s,ref:undefined,title:prompt||s.title});
-	if(!base||/^(가벼운 인사|감사 인사)$/.test(base))return base;
+	const base=titleSubject(prompt||s.title);
+	if(!base||/^(가벼운 인사|감사 인사|산술 계산 · )/.test(base))return base;
 	const clean=text=>text.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[`*#~]+/g,' ').replace(/\s+/g,' ').trim();
-	const generic=/^(?:이거|이것|이\s*(?:파일|코드|부분|내용|프로젝트)|여기|저거|이거는|관련해서|좀|한번|다시|그냥|계속|확인|분석|수정|정리|설명|진행|검토|고쳐|해|줘|봐|주세요|보자|부탁해|\s|[.!?])+$/u;
-	const vague=generic.test(base)||/^(?:continue|check this|fix (?:it|this)|review this)$/i.test(base);
-	const headings=[...reply.matchAll(/^[ \t]*(?:#{1,4}[ \t]+|\*\*)([^\r\n]+)$/gm)];
-	for(const [,line] of headings){
-		const name=clean(line).replace(/^(?:\d+[.)]\s*|(?:분석 결과|수정 내용|요약)\s*[:·-]\s*)/,'');
+	const vague=/^(?:이거|이것|이\s*(?:파일|코드|부분|내용|프로젝트)|여기|저거|이거는|관련해서|좀|한번|다시|그냥|계속|확인|분석|수정|정리|설명|진행|검토|고쳐|해|줘|봐|주세요|보자|부탁해|\s|[.!?])+$/u.test(base)||/^(?:continue|check this|fix (?:it|this)|review this)$/i.test(base);
+	// Use content-bearing headings, never tool status, code or raw links.
+	const headings=reply.matchAll(/^[ \t]*(?:#{1,4}[ \t]+([^\r\n]+)|\*\*([^*\r\n]+)\*\*[ \t]*)$/gm);
+	for(const [,header,strong] of headings){
+		const name=clean(header||strong).replace(/^(?:\d+[.)]\s*|(?:분석 결과|수정 내용|요약)\s*[:·-]\s*)/,'');
 		if(name.length<5||name.length>46||/[\/\\=<>{}]|https?:|(?:습니다|세요|합니다)[.!]?$/i.test(name))continue;
 		if(/^(?:주요 |전체 |최종 |현재 |핵심 )?(?:변경|수정|적용|분석|확인|작업|실행|테스트|검증|진행|문제|해결|원인|요약|개선)(?: 내용| 사항| 방법| 결과| 요약| 상황| 현황| 정리| 및 해결)?$/.test(name))continue;
 		if(vague||base.length>32||name.split(/\s+/).some(word=>word.length>1&&prompt.includes(word)))return name;
 	}
 	const file=(prompt+(vague?'\n'+reply:'')).match(/(?:^|[\s/\\`[(])([\w.-]{1,55}\.(?:py|ts|tsx|js|jsx|mjs|go|rs|java|cpp|sh|ipynb|md|csv|json|yaml))\b/i)?.[1];
 	if(vague&&file)return file+' · '+(base.match(/수정|분석|검토|정리|설명|확인/)?.[0]||'검토');
-	const task=base.split(/\r?\n/).map(x=>x.trim()).find(x=>x&&!/^(```|https?:\/\/|[<[{])/i.test(x))||'';
-	const short=task.replace(/^\s*[-#>*]+\s*/,'').replace(/(?:이유(?:가)?\s*뭐(?:야|지)|왜\s*(?:이래|그런거야))[\s?.]*$/u,'원인 분석')
-		.replace(/(?:안\s*되(?:는데|네|고|요)?|안\s*돼(?:요)?|안\s*됨|안\s*하(?:는데|네))\s*(?=원인 분석|$)/u,'오류 ')
-		.replace(/\s*(?:할 수 있(?:어|나)|가능해|알려\s*줘|어떻게 해|해\s*줄래)[\s?.]*$/u,'')
-		.replace(/\s+/g,' ').trim();
-	return short.length>44?short.slice(0,42).replace(/\s+\S{0,9}$/u,'')+'…':short||base.slice(0,44);
+	if(vague||base===prompt){
+		if(reply.length<160&&/[?？]\s*$/.test(reply)&&!/[?？]/.test(prompt)&&!/\s/.test(base))return '요청 내용 확인';
+		const subject=reply.match(/^(?:\s*(?:간단히 말해|결론부터 말하면)[, ]+)?\*\*([^*\r\n]{2,30})\*\*(?:은|는|이란|란)/)?.[1];
+		if(subject&&!/[\/\\=<>`]/.test(subject))return clean(subject)+' 개요';
+	}
+	const short=base.length>44?base.slice(0,42).replace(/\s+\S{0,9}$/u,'')+'…':base;
+	return short;
 }
 function labelFirstAnswer(s,t){
-	if(!s.ref||s.bot||!t||t.login||t.error||t.stopped||!t.answer||cliTitle(s))return;
+	if(!s.ref||s.bot||!t||t.login||t.stopped||!t.answer||cliTitle(s))return;
 	const k=titleKey(s);
-	// The oldest turn of a truncated history may not be turn one.
-	// Preserve independent titles supplied by older chat services too.
+	// History may be truncated. Do not retitle a thread from a later turn.
 	if(suggestedTitles.has(k)||!t.prompt||(s.title&&!t.prompt.startsWith(s.title)))return;
 	const name=firstTurnLabel(s,t);
-	if(!name)return;
-	if(suggestedTitles.size>=512)suggestedTitles.delete(suggestedTitles.keys().next().value);
-	suggestedTitles.set(k,name);
-	notifyTitles(new Set([k]));
+	if(name&&name!==s.title&&name.length<=80)saveLabel(k,name);
 }
 function rememberThreads(w,agent,threads,priorNames){
 	const scope=shelf.scope();
@@ -5305,6 +5342,7 @@ async function deleteSession(s){
 		const result=await removeFromService(s);
 		const data=readProjects();
 		const removed={...s,id:result.removed||id,ref:result.ref||s.ref};
+		if(removed.ref&&suggestedTitles.has(titleKey(removed)))saveLabel(titleKey(removed),null);
 		for(const k of new Set([...projectKeys(s),...projectKeys(removed)])){
 			delete data.members[k];
 			if(data.titles)delete data.titles[k];
