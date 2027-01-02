@@ -1575,6 +1575,92 @@ def agy_acp(child, req, emit, cancel):
 		return 1
 
 
+class ClaudeInput:
+	# Answer can_use_tool through the same stdio stream.
+	def __init__(self,child):
+		self.child=child
+		self.lock=threading.Lock()
+		self.pending={}
+
+	def send(self,obj):
+		with self.lock:
+			self.child.stdin.write((json.dumps(obj)+'\n').encode())
+			self.child.stdin.flush()
+
+	def result(self,uid,data):
+		self.send(dict(type='control_response',response=dict(subtype='success',request_id=uid,response=data)))
+
+	def respond(self,cmd):
+		if not isinstance(cmd,dict):return
+		token=cmd.get('id')
+		item=self.pending.get(token)
+		if not item:return
+		uid,tool,params,rows=item
+		choice=cmd.get('decision')
+		if tool=='AskUserQuestion':
+			if not isinstance(choice,dict):return
+			answers={}
+			for row in rows:
+				answer=choice.get(row['id'])
+				if not isinstance(answer,str) or not answer.strip() or len(answer)>12000:return
+				answers[row['question']]=answer.strip()
+			result=dict(behavior='allow',updatedInput={**params,'answers':answers})
+		elif choice=='accept':
+			result=dict(behavior='allow',updatedInput=params)
+		elif choice=='decline':
+			result=dict(behavior='deny',message='The user declined the tool request.')
+		else:return
+		if self.pending.pop(token,None):
+			self.result(uid,result)
+			emit(clear=token)
+
+	def handle(self,data):
+		import uuid
+		kind=data.get('type')
+		if kind=='control_response':
+			if (data.get('response') or {}).get('subtype')=='error':
+				emit(warning='Claude Code가 대화형 입력 초기화를 거부했습니다.')
+			return True
+		uid=data.get('request_id')
+		if kind=='control_cancel_request':
+			for token,item in list(self.pending.items()):
+				if item[0]==uid:
+					self.pending.pop(token,None)
+					emit(clear=token)
+			return True
+		if kind!='control_request':return False
+		req=data.get('request') or {}
+		tool=req.get('tool_name')
+		params=req.get('input') or {}
+		if req.get('subtype')!='can_use_tool' or not isinstance(params,dict) or not isinstance(tool,str):
+			self.send(dict(type='control_response',response=dict(subtype='error',request_id=uid,error='Unsupported request')))
+			return True
+		token=uuid.uuid4().hex
+		rows=[]
+		if tool=='AskUserQuestion':
+			questions=params.get('questions')
+			if isinstance(questions,list) and 0<len(questions)<=12:
+				for i,q in enumerate(questions):
+					if not isinstance(q,dict) or not isinstance(q.get('question'),str) or not q['question'].strip():break
+					if not isinstance(q.get('options') or [],list):break
+					options=[o for o in (q.get('options') or []) if isinstance(o,dict) and isinstance(o.get('label'),str)]
+					rows.append(dict(id=str(i),header=q.get('header'),question=q['question'],options=options,
+									 multiSelect=q.get('multiSelect') is True,isOther=True))
+			if not rows or len(rows)!=len(questions) or len({q['question'] for q in rows})!=len(rows):
+				self.result(uid,dict(behavior='deny',message='Invalid or ambiguous questions.'))
+				return True
+			card=dict(id=token,method=tool,questions=rows)
+		else:
+			details=json.dumps(params,ensure_ascii=False,indent=2)
+			if len(details)>20000:
+				self.result(uid,dict(behavior='deny',message='Tool input too large to review.'))
+				return True
+			card=dict(id=token,method='can_use_tool',once=True,reason=tool,command=tool+'\n'+details,cwd=os.getcwd())
+		self.pending[token]=(uid,tool,params,rows)
+		emit(approval=card)
+		return True
+
+
 def main():
 	request=json.loads(sys.stdin.buffer.readline())
 	if request.get('interactiveLogin'):
@@ -1589,7 +1675,7 @@ def main():
 		except ValueError:
 			emit(loginError='profileUnsupported')
 		sys.exit(1)
-	args=request['cmd']
+	args=request.get('cmd',[])  # Claude history can be read without starting a CLI.
 	if request.get('agent')=='claude' and '--model' in args:
 		pos=args.index('--model')+1
 		args[pos]=claude_model_arg(args[pos])
@@ -1603,6 +1689,9 @@ def main():
 				request[key]=args[args.index(flag)+1]
 		request.update(acp=True,cmd=[args[0],'acp'],input=json.loads(request['input'])['message']['content'])
 	if request.get('rpc') and args[-1:]==['app-server']:
+		if not request.get('query'):
+			# Session-local only. No changes to ~/.codex/config.toml.
+			args[-1:-1]=['-c','features.default_mode_request_user_input=true']
 		args[-1:]=['-c','thread_unload_delay_secs=0','app-server']
 	# The file worker writes under the host user's home. A secondary
 	# Antigravity account changes HOME only for the CLI, not for uploads.
@@ -1707,15 +1796,28 @@ def main():
 	except (OSError,ValueError):
 		emit(data=dict(type='error',message='이미지 첨부 파일이 없거나 만료되었습니다. 이미지를 다시 첨부해 주세요.'))
 		sys.exit(1)
+	interactive_claude=(request.get('agent')=='claude' and not request.get('query') and not request.get('login')
+						and '-p' in request['cmd'] and '--output-format' in request['cmd'] and 'stream-json' in request['cmd'])
+	if interactive_claude:
+		if '--input-format' not in request['cmd']:
+			request['cmd']+=['--input-format','stream-json']
+			request['input']=json.dumps(dict(type='user',message=dict(role='user',content=request['input'])))+'\n'
+		request['cmd']+=['--permission-prompt-tool','stdio']
 	if (sys.platform=='linux' and request.get('agent')=='agy' and not request.get('query')
 			and not request.get('login') and not request.get('acp') and '--input-format' in request['cmd']
 			and 'stream-json' in request['cmd']):
 		child,cancel=agy_stream(request)
 	else:child,cancel=start_cli(request,subprocess.PIPE)
 	control=os.dup(0)
+	claude_input=ClaudeInput(child) if interactive_claude else None
 	def listen():
-		if os.read(control, 32).strip() in (b'stop', b''):
-			cancel()
+		with os.fdopen(control,'rb') as pipe:
+			for line in pipe:
+				if line.strip()==b'stop':break
+				if claude_input:
+					try:claude_input.respond(json.loads(line))
+					except (ValueError,KeyError,TypeError,OSError):continue
+		cancel()
 	if not request.get('rpc') and not request.get('acp'):
 		threading.Thread(target=listen, daemon=True).start()
 	def errors():
@@ -1763,8 +1865,12 @@ def main():
 		if not code:finish_title()
 		sys.exit(code)
 	try:
-		child.stdin.write(request['input'].encode('utf8'))
-		child.stdin.close()
+		if claude_input:
+			claude_input.send(dict(type='control_request',request_id='init',request=dict(subtype='initialize')))
+			claude_input.send(json.loads(request['input']))
+		else:
+			child.stdin.write(request['input'].encode('utf8'))
+			child.stdin.close()
 	except BrokenPipeError:
 		pass
 	last_usage={}
@@ -1784,6 +1890,10 @@ def main():
 					if event:
 						report_activity(activity=event)
 						continue
+				if claude_input:
+					if claude_input.handle(data):continue
+					if data.get('type')=='result' and not child.stdin.closed:
+						child.stdin.close()
 				if request.get('agent')=='claude':
 					parent=data.get('parent_tool_use_id')
 					if parent:

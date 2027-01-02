@@ -2235,7 +2235,8 @@ function syncRunStatus(){
 	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
 	const scheduled=live?.type==='schedule'||live?.label==='schedule';
 	runWake=scheduled&&!approval&&!recovering&&live.durationSeconds&&live.startedAt?live.startedAt+live.durationSeconds*1000:0;
-	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'&&!live?'생각 중':
+	const label=recovering?'재연결 중':Object.values(t.approvals||{}).some(a=>a.questions?.length)?'답변 선택 대기 중':
+		approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'&&!live?'생각 중':
 		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
@@ -2739,52 +2740,174 @@ function renderEvents(t, wrap, old, working, expanded) {
 	}
 	timeline(visible,wrap,old,working,{el,icon,openSource,openActivityPath,root:active.root,diffRows,lineStats,recoverEdits,expanded});
 }
+// Print-mode questions are ordinary follow-up messages, never tool approvals.
+function textChoices(answer){
+	const source=answer.trimEnd();
+	if(!source||/(?:^|\n) {0,3}(?:~{3,}|\x60{3,})[^\n]*$/.test(source))return;
+	// Skip fenced examples and incomplete code blocks, including their prompts.
+	let fence='',offset=0;
+	for(const match of source.matchAll(/^ {0,3}(~{3,}|\x60{3,})[^\n]*/gm)){
+		if(!fence)fence=match[1];
+		else if(match[1].startsWith(fence)){
+			fence='';
+			offset=match.index+match[0].length;
+		}
+	}
+	if(fence)return;
+	const lines=source.slice(Math.max(offset,source.length-3600)).split('\n')
+		.map(s=>s.trim().replace(/\*\*|__|\x60/g,'')).filter(Boolean).slice(-12);
+	const last=lines.at(-1);
+	if(!last||/^(?:>|#|~{3}|(?:예시|예를 들어|예제|example)\s*[:：])/i.test(last))return;
+	const choice=/^(?:[-*+•]\s+|(?:\d{1,2}|[A-Ha-h])[.)：:]\s*|[①-⑧]\s*)(.{1,160})$/u;
+	const pick=/(?:어느|어떤|무엇|뭐로|선택|골라|다음 중|둘 중|고르|\b(?:which|choose|pick|select)\b)/i;
+	const ask=/(?:까요|겠어요|겠습니까|할래요|원하시나요|되나요|맞나요|하실래요)\s*[?？]$|(?:^|[.!]\s+)(?:would you (?:like|prefer)|do you want|should (?:i|we)|shall (?:i|we)|can i|continue|proceed|is (?:it|that) ok)\b.*\?$/i;
+	const binary=/(?:예\s*[/·]\s*아니[오요]|\b(?:y\/n|yes\/no)\b)\s*[\])?？.]*$/i;
+	const end=choice.test(last)?lines.length:lines.length-1;
+	let start=end;
+	while(start>0&&choice.test(lines[start-1]))start--;
+	const count=end-start;
+	if(count>=2&&count<=8){
+		const before=lines[start-1]||'',after=end<lines.length?last:'';
+		const cue=after||before;
+		const selecting=pick.test(cue)&&/[?:？：]|주세요|주십시오|choose|select|pick/i.test(cue);
+		if(!cue.startsWith('>')&&(selecting||ask.test(before)&&(!after||/기다리고 있|waiting/i.test(after)))){
+			const labels=lines.slice(start,end).map(s=>s.match(choice)[1].trim());
+			if(labels.every(Boolean)&&new Set(labels).size===count)return labels;
+		}
+	}
+	if(last.length>360)return;
+	if(pick.test(last)&&/[?？]|주세요/.test(last)){
+		const list=last.match(/[:：(?？]\s*([^:：()?？]+)[)?？.]*$/)?.[1];
+		const labels=list?.split(/\s+[\/|]\s+|,\s+|\s+또는\s+/).map(s=>s.trim());
+		if(labels?.length>=2&&labels.length<=8&&labels.every(s=>s&&s.length<=40))return labels;
+	}
+	if(binary.test(last))return /[가-힣]/.test(last)?['예','아니요']:['Yes','No'];
+	if(!ask.test(last)||/(?:어떤|어느|무엇|뭘|어떻게|뭐|어디|누구|몇 |얼마|언제|아니면|또는|\bor\b)/i.test(last))return;
+	return /[가-힣]/.test(last)?['예','아니요']:['Yes','No'];
+}
+
+function replyChoices(wrap,old,questions,respond,requestId){
+	const native=requestId!==undefined;
+	const key=JSON.stringify([selected,requestId,questions]);
+	const prior=old&&Array.from(old.querySelectorAll(':scope > .replyChoices')).find(node=>node.replyKey===key);
+	if(prior)return retain(wrap,prior);
+	const box=el('div','',wrap);
+	box.replyKey=key;
+	box.className='replyChoices '+(native?'cliReply':'textReply');
+	box.setAttribute('role','group');
+	box.setAttribute('aria-label',native?'에이전트 질문':'빠른 답변');
+	const instant=questions.length===1&&!questions[0].multiSelect;
+	const rows=[];
+	const sendAnswer=()=>{
+		if(rows.some(row=>!row.value()))return;
+		const answers=Object.fromEntries(rows.map(row=>[row.id,row.value()]));
+		if(respond(answers)===true){
+			for(const control of box.querySelectorAll('input,button'))control.disabled=true;
+			box.setAttribute('aria-busy','true');
+		}
+	};
+	function update(){
+		submitAnswer.hidden=instant&&!rows[0].writing();
+		submitAnswer.disabled=rows.some(row=>!row.value());
+	}
+	for(const q of questions){
+		const group=el('div','',box);
+		group.className='replyGroup';
+		if(native){
+			if(q.header)el('small',q.header,group);
+			el('div',q.question,group).className='replyPrompt';
+		}
+		const options=(q.options||[]).filter(o=>!/^(?:기타|직접 입력|other)$/i.test(o.label));
+		const list=el('div','',group);
+		list.className='replyOptions';
+		if(options.some(o=>o.description||o.label.length>24))list.classList.add('described');
+		if(q.multiSelect)el('small','여러 개 선택 가능',group);
+		const chosen=new Set();
+		const field=el('input','',group);
+		field.hidden=options.length>0;
+		field.type=q.isSecret?'password':'text';
+		field.maxLength=4000;
+		field.placeholder='직접 입력';
+		field.autocomplete='off';
+		field.setAttribute('aria-label',(q.header||q.question||'기타')+' 답변');
+		const buttons=[];
+		function resetChoice(){
+			chosen.clear();
+			for(const btn of buttons)btn.setAttribute('aria-pressed','false');
+		}
+		for(const o of options){
+			const btn=button(list,o.label,()=>{
+				if(!q.multiSelect){
+					resetChoice();
+					field.hidden=true;
+					other?.setAttribute('aria-expanded','false');
+				}
+				if(chosen.has(o.label))chosen.delete(o.label);else chosen.add(o.label);
+				btn.setAttribute('aria-pressed',String(chosen.has(o.label)));
+				update();
+				if(instant)sendAnswer();
+			},o.description||o.label);
+			btn.setAttribute('aria-pressed','false');
+			if(o.description)el('small',o.description,btn);
+			buttons.push(btn);
+		}
+		const other=options.length?button(list,'기타',()=>{
+			if(!q.multiSelect)resetChoice();
+			field.hidden=!field.hidden;
+			other.setAttribute('aria-expanded',String(!field.hidden));
+			update();
+			if(!field.hidden)field.focus();
+		},'다른 답변 직접 입력'):null;
+		other?.setAttribute('aria-expanded','false');
+		field.oninput=update;
+		field.onkeydown=e=>{
+			if(e.isComposing||e.keyCode===229)return;
+			if(e.key==='Enter'){e.preventDefault();e.stopPropagation();sendAnswer();}
+			if(e.key==='Escape'&&other){e.stopPropagation();other.click();other.focus();}
+		};
+		rows.push({id:q.id,writing:()=>!field.hidden,value(){
+			const extra=field.hidden?'':field.value.trim();
+			if(!field.hidden&&!extra)return '';
+			return [...chosen,extra].filter(Boolean).join(', ');
+		}});
+	}
+	const submitAnswer=button(box,'답변 보내기',sendAnswer);
+	submitAnswer.className='sendReply';
+	update();
+}
+
 function renderApprovals(t,wrap,old,working){
 	for (const approval of Object.values(t.approvals || {})) {
 		if(!working)continue;
-		const box = el('div', '', wrap);
-		box.className = 'approval';
 		const session=selected;
-		const respond = (decision) => {
-			if(!connected||session!==selected||!busy)return;
+		const respond = decision => {
+			const current=conversation.at(-1);
+			if(!connected||session!==selected||!busy||current?.id!==t.id||
+				!current.approvals?.[approval.id])return;
 			send({op:'decision',id:session,requestId:approval.id,decision});
-			for(const control of box.querySelectorAll('button'))control.disabled=true;
+			if(box)for(const control of box.querySelectorAll('button'))control.disabled=true;
+			return true;
 		};
+		let box;
+		if(approval.questions?.length){
+			replyChoices(wrap,old,approval.questions,respond,approval.id);
+			continue;
+		}
+		box=el('div','',wrap);
+		box.className='approval';
 		if(approval.once){
 			box.classList.add('singleApproval');
 			box.setAttribute('role','group');
 			const title=approval.reason==='run_command'?'명령 실행을 허용할까요?':'이 작업을 허용할까요?';
 			box.setAttribute('aria-label',title);
 			const header=el('div','',box);
-			agentMark(header,'agy');
+			agentMark(header,agent.value);
 			el('strong',title,header);
 			el('small',active.host+' · '+(approval.cwd||active.root),box);
 			el('pre',approval.command,box);
 			const actions=el('div','',box);
 			button(actions,'거부',()=>respond('decline'));
 			button(actions,'이번만 허용',()=>respond('accept')).className='allowOnce';
-		} else if (approval.questions) {
-			const answers = {};
-			for (const q of approval.questions) {
-				el('strong', q.header || '', box);
-				el('p', q.question, box);
-				for (const o of q.options || [])
-					button(
-						box,
-						o.label,
-						() => {
-							answers[q.id] = o.label;
-							field.value = o.label;
-						},
-						o.description || o.label,
-					);
-				const field = el('input', '', box);
-				field.type = q.isSecret ? 'password' : 'text';
-				field.value = old?.querySelectorAll('.approval input')?.[Object.keys(answers).length]?.value || '';
-				answers[q.id] = field.value;
-				field.oninput = () => (answers[q.id] = field.value);
-			}
-			button(box, 'Submit', () => respond(answers));
 		} else {
 			el('strong', approval.command ? '명령 실행 승인' : '파일 변경 승인', box);
 			if (approval.reason) el('p', approval.reason, box);
@@ -4127,6 +4250,18 @@ function renderTurn(t, working, target=stream) {
 		},'명령 재시도 없이 답변을 요청하는 문구를 입력창에 넣습니다.');
 	}else if(message||t.warning&&t.warning!==comparisonWarning){
 		turnText(wrap,old?.querySelector(':scope > .warning'),'warning',message||t.warning);
+	}
+	if(!working&&t===conversation.at(-1)&&!t.login&&!t.error&&!t.stopped&&!t.answerClipped&&!denied){
+		const labels=textChoices(visibleAnswer(t));
+		if(labels){
+			const session=selected,thread=ref;
+			const options=labels.map(label=>({label}));
+			replyChoices(wrap,old,[{id:'text',options}],({text})=>{
+				if(session!==selected||thread!==ref||conversation.at(-1)?.id!==t.id)return;
+				if(busy||pending||queued.length||loadingChat||!connected)return notice('대화가 준비되면 다시 선택하세요.');
+				submit(undefined,undefined,false,text);
+			});
+		}
 	}
 	if(t.answerClipped)el('small','긴 답변의 일부만 표시됩니다. 전체 내용은 원래 CLI 세션에서 확인하세요.',wrap);
 	if(!working&&t===conversation.at(-1))showComparisonLimit(t.warning===comparisonWarning);
@@ -6934,19 +7069,21 @@ function signIn(device=false,target){
 	};
 	ws.onclose=()=>finish(false,'로그인 서비스 연결이 끊겼습니다. 다시 시도하세요.');
 }
-async function submit(action,regenerate,now=false) {
+async function submit(action,regenerate,now=false,reply) {
 	if(action==='login'&&['codex','claude','agy'].includes(agent.value))return signIn();
 	if (!connected || pending || loadingChat) return;
-	const text = draft.value.trim();
+	// Quick replies must never attach a pending paste, send the editor
+	// selection, execute a slash command or clear an unrelated draft.
+	const text = reply ?? draft.value.trim();
 	if(!regenerate&&!action&&credentialLike(text)){
 		notice('인증 코드로 보이는 내용이 있어 전송하지 않았습니다. 로그인 창의 인증 코드 입력란을 사용하세요.');
 		return;
 	}
-	if(!regenerate&&!action&&text.startsWith('/remember ')){
+	if(!reply&&!regenerate&&!action&&text.startsWith('/remember ')){
 		if(await shelf.remember(text.slice(10))){draft.value='';input();}
 		return;
 	}
-	if(!regenerate&&!action&&text.startsWith('/')){
+	if(!reply&&!regenerate&&!action&&text.startsWith('/')){
 		const [token]=text.split(/\s/,1);
 		const command=byToken.get(token.toLowerCase());
 		const arg=text.slice(token.length).trim();
@@ -6958,7 +7095,7 @@ async function submit(action,regenerate,now=false) {
 	if(enqueue&&queued.length>=16)return notice('전송 대기열이 가득 찼습니다. 최대 16개까지 추가할 수 있습니다.');
 	const session=selected,owner=chat,provider=agent.value;
 	const initialDraft=draft.value;
-	if (!regenerate&&!action&&text === '/') {
+	if (!reply&&!regenerate&&!action&&text === '/') {
 		input();
 		return;
 	}
@@ -6968,7 +7105,7 @@ async function submit(action,regenerate,now=false) {
 		return;
 	}
 	let requestText=text;
-	if(!regenerate&&!action&&/^\/subagent\s/.test(text)){
+	if(!reply&&!regenerate&&!action&&/^\/subagent\s/.test(text)){
 		if(!['claude','codex'].includes(agent.value))return notice('Claude Code 또는 Codex를 선택하세요.');
 		const match=text.match(/^\/subagent\s+(?:(\d+)\s+)?([\s\S]+)$/);
 		const count=Number(match?.[1]||1);
@@ -6980,14 +7117,14 @@ async function submit(action,regenerate,now=false) {
 	updateControls();
 	try {
 		const images = [];
-		const attaching=uploads.slice(),boundContext=context;
+		const attaching=reply?[]:uploads.slice(),boundContext=reply?null:context;
 		const opts = optionState();
 		if ($('tier').hidden) delete opts.tier;
 		if (modelInfo()?.variants) {
 			opts.model = modelInfo().variants[opts.effort];
 			delete opts.effort;
 		}
-		const extra = context
+		const extra = boundContext
 			? '\n\n@' +
 				context.path +
 				(context.selection ? ' (lines ' + context.start + '–' + context.end + ')\n' + context.selection : '')
@@ -7022,7 +7159,7 @@ async function submit(action,regenerate,now=false) {
 			follow(true);
 			scrollEnd();
 		}
-		if (!action&&!regenerate) {
+		if (!reply&&!action&&!regenerate) {
 			if(draft.value===initialDraft)draft.value='';
 			if(uploads.length===attaching.length&&attaching.every((v,i)=>uploads[i]===v))clearImages();
 			if(context===boundContext)setContext(null);

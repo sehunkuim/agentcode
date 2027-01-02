@@ -33,6 +33,7 @@ def phase_test(root):
         if agent=='claude':assert 'visible fixture' in str(events)
 
 def fixture():
+    assert 'features.default_mode_request_user_input=true' in sys.argv
     assert sys.argv[-3:]==['-c','thread_unload_delay_secs=0','app-server']
     assert receive()['method']=='initialize'
     send(id=1,result={})
@@ -50,6 +51,12 @@ def fixture():
     send(id=7,result={'turn':{'id':'turn1'}})
     send(id=81,method='item/commandExecution/requestApproval',params={'command':'test fixture'})
     assert receive()=={'id':81,'result':{'decision':'accept'}}
+    questions=[dict(id='language',question='Language?'),dict(id='theme',question='Theme?')]
+    send(id='ask',method='item/tool/requestUserInput',params=dict(questions=questions))
+    assert receive()==dict(id='ask',result=dict(answers={
+        'language':dict(answers=['Python']),'theme':dict(answers=['Custom theme'])}))
+    send(id='cancel',method='item/tool/requestUserInput',params=dict(questions=questions))
+    send(method='serverRequest/resolved',params=dict(threadId='fake-thread',requestId='cancel'))
     pathlib.Path('sample.py').write_text('a = 3\n')
     cmd=dict(type='commandExecution',id='foo',command='cat sample.py')
     thought=dict(type='reasoning',id='r1',text='sensitive test content',content=['sensitive test content'])
@@ -96,7 +103,12 @@ if __name__=='__main__':
             for line in child.stdout:
                 message=json.loads(line)
                 events.append(message)
-                if 'approval' in message:
+                uid=message.get('approval',{}).get('id')
+                if uid=='ask':
+                    for decision in ['accept',dict(language='Python'),dict(language='Python',theme=''),
+                                     dict(language='Python',theme='Custom theme')]:
+                        print(json.dumps(dict(id=uid,decision=decision)),file=child.stdin,flush=True)
+                if uid==81:
                     print(json.dumps(dict(id=81,decision='accept')),file=child.stdin,flush=True)
             assert child.wait(timeout=6)==0, events
             assert pathlib.Path(root,'.released').exists()
@@ -109,7 +121,7 @@ if __name__=='__main__':
             assert [e['commandOutput'] for e in events if 'commandOutput' in e]==[dict(id='foo',tail='a'*1600)]
             assert next(e['activity']['output'] for e in events if e.get('activity',{}).get('status')=='completed' and e['activity']['id']=='foo')=='a'*3196+'tail'
             assert {'delta':'File '} in events
-            assert {'clear':81} in events
+            assert [e['clear'] for e in events if 'clear' in e]==[81,'ask','cancel']
             assert any(c['file']=='sample.py' and '+a = 3' in c['patch'] for e in events for c in e.get('changes',[]))
             print('PASS RPC model/effort, image, approval, stream, diff, immediate unload, unsubscribe before EOF')
 

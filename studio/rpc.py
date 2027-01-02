@@ -205,13 +205,17 @@ def rpc(child, req, emit, cancel):
 		nonlocal allow_remaining
 		if request_id not in pending:
 			return
-		method = pending.pop(request_id)
+		method, expected = pending[request_id]
 		if method == 'item/tool/requestUserInput':
-			result = {'answers': {key: {'answers': [str(value)]} for key, value in decision.items()}}
+			if not isinstance(decision,dict) or set(decision)!=expected:return
+			if not all(isinstance(v,str) and v.strip() for v in decision.values()):return
+			result = {'answers': {key: {'answers': [value]} for key, value in decision.items()}}
 		else:
+			if decision not in ('accept','allowTurn','decline'):return
 			if decision == 'allowTurn' and mode == 'edit':
 				allow_remaining = True
 			result = {'decision': 'accept' if decision == 'accept' or (allow_remaining and decision == 'allowTurn') else 'decline'}
+		if pending.pop(request_id,None) is None:return
 		write(dict(id=request_id, result=result))
 		emit(clear=request_id)
 
@@ -236,7 +240,7 @@ def rpc(child, req, emit, cancel):
 							if steering.pop(key,None): ack(key,None)
 					else:
 						reply(command['id'], command['decision'])
-				except (ValueError, KeyError, OSError):
+				except (ValueError, KeyError, TypeError, OSError):
 					pass
 			stopped.set()
 			cancel()
@@ -272,6 +276,10 @@ def rpc(child, req, emit, cancel):
 		p = packet.get('params') or {}
 		i = packet.get('id')
 		result = packet.get('result') or {}
+		if method=='serverRequest/resolved':
+			uid=p.get('requestId')
+			if pending.pop(uid,None) is not None:emit(clear=uid)
+			continue
 		# Keep child approvals, isolate notifications.
 		target=p.get('threadId')
 		if method=='thread/started':
@@ -317,7 +325,7 @@ def rpc(child, req, emit, cancel):
 				if allow_remaining and method != 'item/tool/requestUserInput':
 					write(dict(id=i,result={'decision':'accept'}))
 					continue
-				pending[i] = method
+				pending[i] = method, {q['id'] for q in (p.get('questions') or [])}
 				emit(approval=dict(id=i, method=method, reason=p.get('reason'), command=p.get('command'),
 								   cwd=p.get('cwd'), questions=p.get('questions')))
 			elif method == 'item/permissions/requestApproval':
