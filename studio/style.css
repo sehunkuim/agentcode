@@ -2209,11 +2209,6 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents .fileDir {opacity:.75}
 #agents .events .lineStats {margin-left:4px}
 #decision.sshLogin [hidden],#decision.sshLogin [role=status]:empty {display:none}
-#decision.sshLogin .sshJump select {
-	display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:7px 9px;border-radius:5px;
-	color:var(--studio-input-foreground,var(--studio-ink));background:var(--studio-input-background,var(--studio-surface));
-	border:1px solid var(--studio-input-border,var(--studio-line));font:inherit;cursor:pointer
-}
 #decision.sshLogin fieldset {border:0;padding:0;margin:16px 0 0;min-width:0}
 #decision.sshLogin [role=group] {display:flex;gap:4px;padding:3px;background:var(--studio-surface);border-radius:8px}
 #decision.sshLogin [role=group] button {flex:auto;padding:5px 2px;border-color:transparent}

@@ -1,6 +1,4 @@
 const failures = {
-	invalidJump: '경유할 수 있는 SSH 서버를 선택하세요. 설정이 바뀌었다면 연결 창을 다시 여세요.',
-	jumpAuth: '경유 서버에서 별도 인증을 요청했습니다. 대상 서버 비밀번호는 전달하지 않았습니다. 키로 접속할 수 있는 경유 서버를 선택하세요.',
 	auth: '기본 SSH 인증이 거절됐습니다. 서버에서 허용한 비밀번호 또는 키를 선택하세요.',
 	folder: '원격 폴더를 찾을 수 없습니다. 홈 폴더나 다른 경로를 선택하세요.',
 	password: '비밀번호를 확인하세요. 서버가 비밀번호 로그인을 허용하지 않으면 키로 연결하세요.',
@@ -40,7 +38,6 @@ const stages = {
 const methods = {auto: '기본 SSH 설정', password: '비밀번호', key: '개인키', agent: 'SSH 에이전트'};
 const allowed = {publickey: '공개키', password: '비밀번호', 'keyboard-interactive': '키보드 대화형'};
 const outcomes = {
-	invalidJump: '잘못된 경유 서버', jumpAuth: '경유 서버 인증 필요',
 	auth: '기본 인증 실패', folder: '폴더 열기 실패',
 	password: '비밀번호 인증 실패', publickey: '공개키 인증 필요', passphrase: '개인키 잠금 해제 실패',
 	changed: '호스트 키 변경', missing: '키 확인 실패', agent: '에이전트 인증 실패', network: '네트워크 오류',
@@ -90,7 +87,7 @@ function add(parent, tag, text = '') {
 	return node;
 }
 
-function connectionTrace(box, request, showTrace, status, loadJumps) {
+function connectionTrace(box, request, showTrace, status) {
 	const panel = add(box, 'details');
 	panel.id = panel.className = 'sshTrace';
 	panel.open = showTrace;
@@ -146,10 +143,7 @@ function connectionTrace(box, request, showTrace, status, loadJumps) {
 		const {signal} = current;
 		try {
 			const data = await request('sshTrace', {}, signal);
-			if (!signal.aborted && box.open) {
-				loadJumps(data?.jumpHosts);
-				render(Array.isArray(data?.attempts) ? data.attempts : []);
-			}
+			if (!signal.aborted && box.open) render(Array.isArray(data?.attempts) ? data.attempts : []);
 		} catch {
 			if (!signal.aborted) count.textContent = '기록 조회 실패';
 		} finally {
@@ -230,19 +224,7 @@ export async function sshLogin(host, {request, showTrace = false}) {
 	trust.parentElement.prepend(trust);
 	const status = add(box, 'p');
 	status.setAttribute('role', 'status');
-	const jumpLabel = add(settings, 'label', '경유 서버 · 이번 연결에만 적용');
-	jumpLabel.className = 'sshJump';
-	jumpLabel.hidden = true;
-	const jump = add(jumpLabel, 'select');
-	jump.name = 'jump';
-	jump.add(new Option('SSH 설정 사용', ''));
-	const trace = connectionTrace(box, request, showTrace, status, aliases => {
-		if (!jumpLabel.hidden || !Array.isArray(aliases)) return;
-		for (const name of aliases) {
-			if (typeof name === 'string' && name !== host && name !== 'Local') jump.add(new Option(name, name));
-		}
-		jumpLabel.hidden = jump.options.length < 2;
-	});
+	const trace = connectionTrace(box, request, showTrace, status);
 	const footer = add(box, 'footer');
 	const cancel = add(footer, 'button', '취소');
 	const connect = add(footer, 'button', '연결');
@@ -304,7 +286,6 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		const args = method === 'password' ? {method, password: password.value} :
 			method === 'key' ? {method, identity: identity.value.trim(), passphrase: passphrase.value} :
 			{method, publicKey: publicKey.value.trim()};
-		if (jump.value) args.jump = jump.value;
 		if (!verify.hidden && trust.checked) args.trust = fingerprint.textContent;
 		trace.start();
 		const result = await send('sshLogin', args);
@@ -321,11 +302,7 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		if (confirm) return trust.focus();
 		const input = method === 'password' ? password : method === 'agent' ? publicKey :
 			result?.code === 'passphrase' ? passphrase : identity;
-		if (['invalidJump','jumpAuth'].includes(result?.code) && !jumpLabel.hidden) {
-			status.dataset.state = 'error';
-			status.textContent = failureText(result.code);
-			jump.focus();
-		} else error(failureText(result?.code), input);
+		error(failureText(result?.code), input);
 	};
 	choose('password');
 	box.oninput = update;

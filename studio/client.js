@@ -408,7 +408,7 @@ async function authenticateSsh(host,showTrace=false){
 			const response=await api(op,{...args,host},sshService,signal);
 			if(op!=='sshTrace')return response;
 			const automatic=(sshOpens.get(host)||[]).filter(a=>Date.now()-a.started<3600000);
-			return {jumpHosts:response.jumpHosts,attempts:[...(response.attempts||[]),...automatic].sort((a,b)=>b.started-a.started).slice(0,4)};
+			return {attempts:[...(response.attempts||[]),...automatic].sort((a,b)=>b.started-a.started).slice(0,4)};
 		}});
 		if(!ok)return false;
 		sshLogins.add(host);
