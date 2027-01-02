@@ -1366,8 +1366,84 @@ if (native) window.addEventListener('studioSaved', ({detail: {resource, pair}}) 
 	if (new TextEncoder().encode(JSON.stringify(pair)).length < 580000)
 		send({ op: 'saved', file: rel(resource).slice(1), pair });
 });
+// One loopback listener per SSH alias/port in this window, even when two
+// folders on the same machine each have their own VS Code Ports view.
+function portConnections(){
+	const live=new Map(),valid=n=>Number.isInteger(n)&&n>0&&n<=65535;
+	const storage=host=>'agentcode.forwardedPorts.v1:'+host;
+	function saved(host){
+		if(!host||host==='Local')return [];
+		try{
+			const rows=JSON.parse(localStorage.getItem(storage(host))||'[]');
+			return Array.isArray(rows)?rows.filter(r=>valid(r?.port)&&valid(r.localPort)&&
+				(r.protocol==='http'||r.protocol==='https')).slice(0,32):[];
+		}catch{return [];}
+	}
+	function remember(host,port,entry){
+		const rows=saved(host).filter(r=>r.port!==port);
+		if(entry)rows.unshift(entry);
+		try{
+			if(rows.length)localStorage.setItem(storage(host),JSON.stringify(rows.slice(0,32)));
+			else localStorage.removeItem(storage(host));
+		}catch{ /* A full profile must not interrupt an open tunnel. */ }
+	}
+	function acquire(base,host,port,protocol,localPort,restoring,onClose){
+		const key=JSON.stringify([host,port]);
+		let link=live.get(key);
+		if(!link){
+			const id=crypto.randomUUID(),clients=new Set();
+			const ws=new WebSocket(new URL('/ports',base.replace(/^http/,'ws')));
+			let ready=false,ended=false,resolve,reject;
+			const result=new Promise((ok,fail)=>{resolve=ok;reject=fail;});
+			const timer=setTimeout(()=>close('SSH 포트 전달 시간이 초과되었습니다.'),35000);
+			function close(reason,forget=false){
+				if(ended)return;
+				ended=true;
+				clearTimeout(timer);
+				live.delete(key);
+				if(forget&&ready)remember(host,port);
+				if(ws.readyState===1)ws.send(JSON.stringify({op:'close',id}));
+				ws.close();
+				if(!ready)reject(Error(reason||'포트 전달이 취소되었습니다.'));
+				for(const fn of clients)fn(reason);
+				clients.clear();
+			}
+			const send=()=>ws.send(JSON.stringify({op:'forward',id,host,port,localPort,browser:protocol==='http'}));
+			ws.onopen=send;
+			ws.onclose=()=>close('포트 전달 연결이 종료되었습니다. Ports에서 다시 시도하세요.');
+			ws.onmessage=e=>{
+				const reply=JSON.parse(e.data);
+				if(reply.id!==id||ended)return;
+				// A cached custom port is a preference. On collision let the
+				// server reserve the default or a free loopback port instead.
+				if(restoring&&!ready&&localPort&&/^로컬 포트를 사용할 수 없습니다/.test(reply.error)){
+					localPort=undefined;
+					return send();
+				}
+				if(reply.error||reply.closed)return close(reply.error||'포트 전달이 종료되었습니다.');
+				if(!valid(reply.localPort))return close('로컬 포트를 확인할 수 없습니다.');
+				if(ready)return;
+				clearTimeout(timer);
+				ready=true;
+				remember(host,port,{port,protocol,localPort:reply.localPort});
+				resolve({localPort:reply.localPort,webPort:valid(reply.webPort)?reply.webPort:undefined});
+			};
+			link={clients,result,close,protocol};
+			live.set(key,link);
+		}
+		link.clients.add(onClose);
+		return {result:link.result,protocol:link.protocol,release(manual){
+			link.clients.delete(onClose);
+			if(manual||!link.clients.size)link.close(undefined,manual);
+		}};
+	}
+	return {acquire,saved};
+}
+const sharedPorts=window.top.agentcodePortConnections??=portConnections();
 function createPortProvider(){
-	const tunnels=new Map(),pendingForwards=new Map(),webPorts=new Map();
+	const tunnels=new Map(),pendingForwards=new Map(),webPorts=new Map(),restoreTargets=new Map();
+	const server=active.host;
+	let unloading=false,restoring=false;
 	function browserUrl(url){
 		if(url.protocol==='http:'&&isLoopback(url.hostname)){
 			const mapped=webPorts.get(Number(url.port||80));
@@ -1376,67 +1452,55 @@ function createPortProvider(){
 		return url;
 	}
 	function disposeAll(){
+		unloading=true;
 		for(const tunnel of tunnels.values())tunnel.dispose();
 	}
 	async function tunnelFactory({remoteAddress,localAddressPort,protocol='http'}){
 		const {host,port}=remoteAddress;
 		if(!isLoopback(host)||!Number.isInteger(port)||port<1||port>65535)
 			throw Error('localhost와 1~65535 사이의 포트만 지원합니다.');
-		if(tunnels.has(port))throw Error('이미 전달 중인 포트입니다.');
-		let ws,closed=false,opened=false;
-		const id=crypto.randomUUID(),listeners=new Set();
+		if(unloading||tunnels.has(port))throw Error('이미 전달 중인 포트입니다.');
+		let lease,closed=false;
+		const target=restoreTargets.get(port),listeners=new Set();
+		protocol=target?.protocol||(protocol==='https'?'https':'http');
 		const tunnel={
 			remoteAddress,protocol,privacy:'private',localAddress:'',
 			onDidDispose(fn){listeners.add(fn);return {dispose:()=>listeners.delete(fn)};},
-			dispose(){
-				if(closed)return;
-				closed=true;tunnels.delete(port);
-				if(tunnel.webPort)webPorts.delete(tunnel.rawPort);
-				if(ws?.readyState===1)ws.send(JSON.stringify({op:'close',id}));
-				ws?.close();
-				for(const fn of listeners)fn();
-				listeners.clear();
-			}
+			dispose(){finish(!unloading);}
 		};
-		tunnels.set(port,tunnel);
-		let local=port;
-		if(active.host!=='Local'){
-			local=await new Promise((resolve,reject)=>{
-				// Warm upgrades keep older active terminal and chat workers alive.
-				const base=profileChat===undefined&&location.port==='4173'?'http://'+location.hostname+':4193':sshLogins.has(active.host)?sshService:location.origin;
-				ws=new WebSocket(new URL('/ports',base.replace(/^http/,'ws')));
-				const timer=setTimeout(()=>failed('SSH 포트 전달 시간이 초과되었습니다.'),35000);
-				function failed(reason){
-					clearTimeout(timer);
-					if(!closed){
-						tunnel.dispose();
-						if(opened){
-							execute('studio.closedPort',host,port).catch(()=>{});
-							notice(reason);
-						}
-					}
-					reject(Error(reason));
-				}
-				ws.onclose=()=>failed('포트 전달 연결이 종료되었습니다. Ports에서 다시 시도하세요.');
-				ws.onopen=()=>ws.send(JSON.stringify({op:'forward',id,host:active.host,port,browser:protocol==='http',
-					localPort:localAddressPort&&localAddressPort!==port?localAddressPort:undefined}));
-				ws.onmessage=e=>{
-					const reply=JSON.parse(e.data);
-					if(reply.id!==id||closed)return;
-					if(reply.error||reply.closed)return failed(reply.error||'포트 전달이 종료되었습니다.');
-					if(!Number.isInteger(reply.localPort)||reply.localPort<1||reply.localPort>65535)return failed('로컬 포트를 확인할 수 없습니다.');
-					clearTimeout(timer);
-					if(Number.isInteger(reply.webPort)&&reply.webPort>0&&reply.webPort<=65535){
-						tunnel.rawPort=reply.localPort;
-						tunnel.webPort=reply.webPort;
-						webPorts.set(reply.localPort,reply.webPort);
-					}
-					opened=true;resolve(reply.localPort);
-				};
-			});
+		function finish(manual){
+			if(closed)return;
+			closed=true;
+			tunnels.delete(port);
+			if(tunnel.webPort)webPorts.delete(tunnel.rawPort);
+			lease?.release(manual);
+			for(const fn of listeners)fn();
+			listeners.clear();
 		}
-		tunnel.localAddress='127.0.0.1:'+local;
-		return tunnel;
+		tunnels.set(port,tunnel);
+		if(server==='Local'){
+			tunnel.localAddress='127.0.0.1:'+port;
+			return tunnel;
+		}
+		const base=profileChat===undefined&&location.port==='4173'?'http://'+location.hostname+':4193':sshLogins.has(server)?sshService:location.origin;
+		const local=target?.localPort||localAddressPort;
+		try{
+			lease=sharedPorts.acquire(base,server,port,protocol,local&&local!==port?local:undefined,!!target,reason=>{
+				finish(false);
+				if(tunnel.localAddress){
+					execute('studio.closedPort',host,port).catch(()=>{});
+					if(reason&&foreground())notice(reason);
+				}
+			});
+			const result=await lease.result;
+			if(closed)throw Error('포트 전달이 종료되었습니다.');
+			tunnel.protocol=lease.protocol;
+			tunnel.rawPort=result.localPort;
+			tunnel.webPort=result.webPort;
+			if(result.webPort)webPorts.set(result.localPort,result.webPort);
+			tunnel.localAddress='127.0.0.1:'+result.localPort;
+			return tunnel;
+		}catch(e){finish(false);throw e;}
 	}
 	function forward(port,protocol){
 		const live=tunnels.get(port);
@@ -1449,8 +1513,29 @@ function createPortProvider(){
 			}).finally(()=>pendingForwards.delete(port)));
 		return pendingForwards.get(port);
 	}
-	window.addEventListener('pagehide',disposeAll);
-	return {tunnelFactory,forward,disposeAll,browserUrl};
+	async function restore(){
+		if(unloading||restoring||server==='Local'||!foreground())return;
+		const queue=sharedPorts.saved(server).filter(r=>!tunnels.has(r.port)&&!pendingForwards.has(r.port));
+		if(!queue.length)return;
+		restoring=true;
+		const failed=[];
+		async function next(){
+			while(queue.length&&!unloading&&foreground()){
+				const {port}=queue.shift();
+				const row=sharedPorts.saved(server).find(r=>r.port===port);
+				if(!row||tunnels.has(port)||pendingForwards.has(port))continue;
+				restoreTargets.set(port,row);
+				try{await forward(port,row.protocol);}
+				catch{failed.push(port);}
+				finally{restoreTargets.delete(port);}
+			}
+		}
+		try{await Promise.all([next(),next()]);}finally{restoring=false;}
+		if(failed.length&&!unloading&&foreground())notice(server+' · 포트 복원 실패 '+failed.join(', ')+' · Ports에서 다시 시도하세요.');
+	}
+	window.addEventListener('pagehide',disposeAll,{capture:true});
+	window.addEventListener('online',restore);
+	return {tunnelFactory,forward,disposeAll,browserUrl,restore};
 }
 function isLoopback(host){
 	return ['localhost','127.0.0.1','0.0.0.0','[::1]','::1','[::]','::'].includes(host.toLowerCase());
@@ -1505,6 +1590,7 @@ if(!peer)create($('workbench'), {
 			'terminal.integrated.defaultProfile.osx':'SSH Shell'}:{}),
 		'security.workspace.trust.startupPrompt': 'once',
 		'remote.autoForwardPorts':false,
+		// Native restore keys include a transient remote authority and folder. Restore once per SSH alias above.
 		'remote.restoreForwardedPorts':false,
 		'workbench.colorTheme': 'Dark 2026',
 		'workbench.iconTheme': extensions.some((e) => e.extensionPath === 'theme-symbols')
@@ -6988,7 +7074,10 @@ if (slot.frame) {
 // on first presentation, after the workbench has registered the SSH commands.
 let shellStarted=false;
 function startWorkspaceShell(){
-	if(shellStarted||active.host==='Local'||!foreground())return;
+	if(active.host==='Local'||!foreground())return;
+	// Never forward ports merely because a hidden SSH workspace preloaded.
+	studioPorts.restore();
+	if(shellStarted)return;
 	shellStarted=true;
 	execute(native?'workbench.action.terminal.focus':'studio.startSshTerminal').catch(error=>{
 		shellStarted=false;
