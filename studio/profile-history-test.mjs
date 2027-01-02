@@ -37,11 +37,11 @@ try{
  await right.locator('#welcome').waitFor();
  for(const [pane,query] of [[p,'Default session'],[right,'Other profile']]){
   await pane.locator('#history').click();
-  await pane.locator('.historySearch input').fill('Profile B');
-  await pane.locator('.historyRow').filter({hasText:'Other profile'}).waitFor();
-  await pane.locator('.historySearch input').fill(query);
-  const row=pane.locator('.historyRow').first();await row.waitFor();
-  assert.equal(await pane.locator('.historyRow').count(),pane===p?17:1);
+  await p.locator('.historySearch input').fill('Profile B');
+  await p.locator('.historyRow').filter({hasText:'Other profile'}).waitFor();
+  await p.locator('.historySearch input').fill(query);
+  const row=p.locator('.historyRow').first();await row.waitFor();
+  assert.equal(await p.locator('.historyRow').count(),pane===p?17:1);
   await row.click();await pane.locator('.turn .body').waitFor();
  }
  assert.match(await p.innerText('#messages'),/Loaded s/);

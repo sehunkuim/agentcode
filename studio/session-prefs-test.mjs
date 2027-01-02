@@ -149,7 +149,7 @@ const turns=Array.from({length:1},(_,i)=>({id:'item'+i,time,prompt:'질문 '+i,a
  await panel.locator('input').fill('실험 01');
  assert.equal(await panel.locator('.railOpen').count(),1);
  await panel.locator('.deleteSession').click();
- await peer.locator('#decisionAccept').click();
+ await p.locator('#decisionAccept').click();
  await panel.locator('.railOpen').waitFor({state:'detached'});
  await p.waitForFunction(()=>!Object.keys(JSON.parse(localStorage['agentcode.chatProjects.v1']).titles).some(k=>k.includes('rail-cli')));
  await toggle.click();

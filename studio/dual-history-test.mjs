@@ -51,13 +51,16 @@ try {
  for(const [i,pane] of [p,right].entries()){
   if(i)await pane.locator('#history').click();
   else {await pane.locator('#draft').fill('/resume');await pane.locator('#draft').press('Enter');}
-  await pane.locator('.historySearch input').fill('Stored');
-  await pane.locator('.historyRow').filter({hasText:'Stored remote'}).waitFor();
-  await pane.locator('.historySearch input').fill('SSH CLI');
-  await pane.locator('.historyRow').filter({hasText:'SSH CLI alpha'}).waitFor();
-  await pane.locator('.historySearch input').fill(i?'SSH CLI':'Stored');
+  const box=await p.locator('#popup[open]').boundingBox();
+  assert(box&&Math.abs(box.x+box.width/2-825)<2&&Math.abs(box.y+box.height/2-450)<2);
+  assert.equal(await right.locator('#popup[open]').count(),0);
+  await p.locator('.historySearch input').fill('Stored');
+  await p.locator('.historyRow').filter({hasText:'Stored remote'}).waitFor();
+  await p.locator('.historySearch input').fill('SSH CLI');
+  await p.locator('.historyRow').filter({hasText:'SSH CLI alpha'}).waitFor();
+  await p.locator('.historySearch input').fill(i?'SSH CLI':'Stored');
   stalled=false;
-  await pane.locator('.historyRow').first().click();
+  await p.locator('.historyRow').first().click();
   await pane.locator('.turn .body').filter({hasText:i?'Answer imported':'Answer stored'}).waitFor();
   stalled=true;console.log('PASS history',i);
  }

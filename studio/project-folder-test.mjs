@@ -114,9 +114,9 @@ const turns=Array.from({length:80},(_,i)=>({id:'item'+i,time,prompt:'질문 '+i,
   await second.locator('#chatProjectButton').click();
   const pane=p.locator('#secondProjectPane');
   const create=async value=>{
-   await second.locator('#decision input').fill(value);
-   await second.locator('#decisionAccept').click();
-   await second.locator('#decision').waitFor({state:'detached'});
+   await p.locator('#decision input').fill(value);
+   await p.locator('#decisionAccept').click();
+   await p.locator('#decision').waitFor({state:'detached'});
   };
   await pane.locator('#secondRailAdd').click();
   await create('상위 폴더');
@@ -126,7 +126,7 @@ const turns=Array.from({length:80},(_,i)=>({id:'item'+i,time,prompt:'질문 '+i,
   await create('보존할 자식');
   await upper.locator('.railOptions').click();
   await pane.locator('.railFolderActions:visible').getByText('삭제').click();
-  await second.locator('#decisionAccept').click();
+  await p.locator('#decisionAccept').click();
   await upper.waitFor({state:'detached'});
   await pane.locator('.railFolder').filter({hasText:'보존할 자식'}).waitFor();
   const folders=await p.evaluate(()=>JSON.parse(localStorage['agentcode.chatProjects.v1']).folders);

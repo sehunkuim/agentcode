@@ -298,19 +298,41 @@ function icon(node, name) {
 }
 const basename = (s) => s.split(/[\\/]/).filter(Boolean).pop() || '/';
 const key = (w) => JSON.stringify([w.host, w.root]);
-function dialog(title) {
-	$('heading').textContent = title;
-	$('content').replaceChildren();
-	$('popup').showModal();
-	$('content').scrollTop = 0;
-	return $('content');
+function dialog(title, owner=document) {
+	const popup=owner.getElementById('popup'),content=owner.getElementById('content');
+	popup.releaseHistory?.();
+	delete popup.historyPane;
+	owner.getElementById('heading').textContent=title;
+	content.replaceChildren();
+	popup.showModal();
+	content.scrollTop=0;
+	return content;
+}
+// Both chat columns share the workspace's top layer. Keep data, actions and
+// the eventual selection in the initiating pane, even for a nested workspace.
+const sessionDocument=peer?parent.document:document;
+const sessionPopup=sessionDocument.getElementById('popup');
+function sessionDialog(title){
+	if(peer&&$('popup').open)$('popup').close();
+	const content=dialog(title,sessionDocument);
+	sessionPopup.historyPane=paneKey;
+	return content;
+}
+function sessionElement(id){
+	if(sessionPopup.open&&sessionPopup.historyPane===paneKey)return sessionDocument.getElementById(id);
+}
+function closeSessionDialog(){
+	if(sessionPopup.historyPane===paneKey&&sessionPopup.open)sessionPopup.close();
+}
+function sessionAsk(title,message,action,options){
+	return ask(title,message,action,{...options,owner:sessionDocument});
 }
 $('dismiss').onclick = () => $('popup').close();
 // Keep the existing folder picker / account form alive underneath the question.
 // A separate modal also lets the browser manage tab order and restore focus.
-function ask(title, message, action, {scope, input, initial='', multiline=false, resetLabel, limit = 255, warning = false} = {}) {
-	if ($('decision')) return Promise.resolve(null);
-	const box = el('dialog', '', document.body);
+function ask(title, message, action, {scope, input, initial='', multiline=false, resetLabel, limit = 255, warning = false, owner=document} = {}) {
+	if (owner.getElementById('decision')) return Promise.resolve(null);
+	const box = el('dialog', '', owner.body);
 	box.id = 'decision';
 	box.lang = 'ko';
 	box.setAttribute('aria-labelledby', 'decisionTitle');
@@ -2921,7 +2943,7 @@ function renderApprovals(t,wrap,old,working){
 }
 function requestThreads() {historyPanel();}
 function browseCodex() {
-	const p = dialog('Codex  /  ' + basename(active.root));
+	const p = sessionDialog('Codex  /  ' + basename(active.root));
 	const top = el('div', '', p);
 	top.className = 'historyFooter';
 	button(top, '‹ All conversations', showHistory);
@@ -2931,8 +2953,8 @@ function browseCodex() {
 	send({ op: 'threads', agent: 'codex', ...active });
 }
 function renderThreads(threads) {
-	if (!$('threads')) return;
-	const p = $('threads');
+	if (!sessionElement('threads')) return;
+	const p = sessionElement('threads');
 	p.replaceChildren();
 	if (!threads.length) el('p', '이 폴더에 이전 대화가 없습니다.', p);
 	const data=readProjects();
@@ -2944,7 +2966,7 @@ function renderThreads(threads) {
 		const line=el('div','',p);
 		line.className='projectChat';
 		historyRow(line, s, () => {
-			$('popup').close();
+			closeSessionDialog();
 			reset();
 			send({ op: 'read', ref: t.id, ...active, agent: 'codex' });
 		});
@@ -4414,7 +4436,7 @@ function observeSession(session,url){
 						row.nativeTitle=state.nativeTitle;publishTitle(row,state.nativeTitle);
 					}
 					if(!t?.login&&!t?.stopped)watchSessionTitle(row,true,t?.id);
-					drawRail();historyDraw?.();$('runningChats')?.refresh?.();
+					drawRail();historyDraw?.();sessionElement('runningChats')?.refresh?.();
 				}
 				if(!t?.stopped&&!t?.login)alertSession();
 			},180);
@@ -4793,6 +4815,7 @@ function openInPane(s) {
 	if(!chat)connect();
 }
 function openHistoryRow(s){
+	if(!inSessionScope(readProjects(),s))return notice('이 세션은 원래 서버에서 열 수 있습니다.');
 	if(s.projectCopy&&!s.native&&!s.id)return notice('원래 서버에서 세션을 한 번 열어 동기화하세요.');
 	if(!hosts.includes(s.host))return notice('원래 SSH 서버를 복원한 뒤 다시 열어 주세요.');
 	if(s.native){
@@ -4805,11 +4828,11 @@ function openHistoryRow(s){
 function routeHistory(s) {
 	if(key(s)===key(active)&&(s.bot||null)===(slot.botId||null)){
 		if(s.id!==selected && !shelf.canSwitchChat('chat'))return;
-		$('popup').close();
+		closeSessionDialog();
 		openInPane(s);
 		return;
 	}
-	$('popup').close();
+	closeSessionDialog();
 	return (peer?.open||open)({host:s.host,root:s.root},null,null,undefined,{row:s,secondary:!!peer});
 }
 function acceptChanges(files) {
@@ -5036,7 +5059,7 @@ function receiveTitle(e){
 	let changed=false;
 	for(const row of rows)if(indexProject(data,row))changed=true;
 	if(changed)saveProjects(data);else drawRail();
-	historyDraw?.();$('runningChats')?.refresh?.();$('threads')?.refreshNames?.();
+	historyDraw?.();sessionElement('runningChats')?.refresh?.();sessionElement('threads')?.refreshNames?.();
 }
 window.top.addEventListener('agentcodeTitleChanged',receiveTitle);
 window.addEventListener('pagehide',()=>window.top.removeEventListener('agentcodeTitleChanged',receiveTitle),{once:true});
@@ -5270,6 +5293,13 @@ function rememberThreads(w,agent,threads,priorNames){
 	else if(!updates.size&&selected&&key(w)===key(active)&&agent===currentSession()?.agent)drawRail();
 	notifyTitles(updates);
 }
+// The default profile service lists sessions across SSH aliases. A shared
+// folder path, title or CLI reference never implies shared membership.
+function inSessionScope(data,s){
+	if(s.host===active.host)return true;
+	const folder=projectOf(data,s);
+	return !!folder&&data.folders.some(f=>f.id===folder);
+}
 function mergedHistory(data,hidden=false,extra=[]){
 	const rows=store.map(s=>({...s}));
 	const refs=new Map(rows.filter(s=>s.ref).map(s=>[key(s)+s.agent+':'+s.ref,s]));
@@ -5298,8 +5328,18 @@ function mergedHistory(data,hidden=false,extra=[]){
 		for(const k of keys)seen.add(k);
 	}
 	for(const s of projectCopies(data))if(!projectKeys(s).some(k=>seen.has(k)))rows.push(s);
-	for(const s of rows)s.title=displayTitle(data,s);
-	return rows.filter(s=>isHiddenSession(data,s)===hidden).sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
+	const visible=[];
+	let hasHidden=false;
+	for(const s of rows){
+		if(!inSessionScope(data,s))continue;
+		const isHidden=isHiddenSession(data,s);
+		if(isHidden)hasHidden=true;
+		if(isHidden!==hidden)continue;
+		s.title=displayTitle(data,s);
+		visible.push(s);
+	}
+	visible.sort((a,b)=>Number(key(b)===key(active))-Number(key(a)===key(active))||b.time-a.time);
+	return {rows:visible,hasHidden};
 }
 function readRemote(s){
 	if(!connected||openingThread)return;
@@ -5331,7 +5371,10 @@ function importHistory(){
 paneHistory[historySide]={scope:historyScope,rows:()=>store,threads:remoteThreads,
 	refresh(){if(historyDraw){importHistory();historyDraw();}},
 };
-window.addEventListener('pagehide',()=>{delete paneHistory[historySide]},{once:true});
+window.addEventListener('pagehide',()=>{
+	delete paneHistory[historySide];
+	if(peer)closeSessionDialog();
+},{once:true});
 function historyPanel() {
 	refreshSelectedTitle();
 	importHistory();
@@ -5428,11 +5471,13 @@ function currentSession(){
 }
 async function renameSession(s){
 	const dataForRename=readProjects(),previous=sessionAlias(dataForRename,s);
-	const value=await ask('세션 이름 변경','이 기기의 AgentCode에 표시되는 이름입니다. CLI 원본 기록은 유지됩니다.','저장',{
+	if(!inSessionScope(dataForRename,s))return;
+	const value=await sessionAsk('세션 이름 변경','이 기기의 AgentCode에 표시되는 이름입니다. CLI 원본 기록은 유지됩니다.','저장',{
 		input:'세션 이름',initial:displayTitle(dataForRename,s),limit:120,scope:agents[s.agent]+' · '+s.host+' / '+basename(s.root),
 		resetLabel:previous?'원래 이름':undefined
 	});
 	if(value===null||value===previous||(!previous&&value===displayTitle(dataForRename,s)))return;
+	if(!inSessionScope(readProjects(),s))return;
 	// A running turn can acquire a CLI reference while the dialog is open.
 	const latest=s.id&&store.find(row=>row.id===s.id);
 	const keys=projectKeys(latest?.ref?latest:s);
@@ -5443,7 +5488,7 @@ async function renameSession(s){
 	if(value)data.titles[keys[0]]=value;
 	if(!saveProjects(data))return;
 	historyDraw?.();
-	$('threads')?.refreshNames?.();
+	sessionElement('threads')?.refreshNames?.();
 }
 function isHiddenSession(data,s){
 	return !!(s?.ref&&!s.running&&data.hiddenThreads?.[projectKeys(s)[0]]);
@@ -5455,7 +5500,7 @@ function forgetSession(id){
 	localQueues.delete(id);
 	chatDrafts.delete(id);
 	store=store.filter(s=>s.id!==id);
-	$('historyPanel')?.forget?.(id);
+	sessionElement('historyPanel')?.forget?.(id);
 }
 function removeFromService(s){
 	// A project can contain sessions from another SSH host or profile.
@@ -5477,11 +5522,12 @@ function removeFromService(s){
 async function deleteSession(s){
 	const id=s.id;
 	if(s.running||id&&selected===id&&(busy||pending))return notice('작업을 종료한 뒤 삭제하세요.');
-	if(!await ask('세션을 삭제할까요?',s.ref?
+	if(!await sessionAsk('세션을 삭제할까요?',s.ref?
 		'AgentCode 대화와 프로젝트 연결을 삭제합니다. CLI 원본은 숨긴 세션에서 다시 표시할 수 있습니다. 작업 파일은 유지됩니다.':
 		'AgentCode 대화와 프로젝트 연결을 삭제합니다. 이 작업은 되돌릴 수 없습니다. 작업 파일은 유지됩니다.',
 		'삭제',{warning:true,scope:[s.title,agents[s.agent],s.host,s.root].filter(Boolean).join(' · ')}))return;
 	try{
+		if(!inSessionScope(readProjects(),s))return;
 		const result=await removeFromService(s);
 		const data=readProjects();
 		const removed={...s,id:result.removed||id,ref:result.ref||s.ref};
@@ -5498,7 +5544,7 @@ async function deleteSession(s){
 		saveProjects(data);
 		if(removed.id)localStorage.setItem('agentcode.removedChat',removed.id);
 		historyDraw?.(true);
-		$('threads')?.refreshNames?.();
+		sessionElement('threads')?.refreshNames?.();
 	}catch(e){notice(e.message)}
 }
 function renameControl(parent,row,s){
@@ -5594,21 +5640,21 @@ function projectTree(data){
 	return rows;
 }
 async function editProjectFolder(folder,parent){
-	if($('decision'))return;
+	if(sessionDocument.getElementById('decision'))return;
 	const parentId=folder?.parent||parent?.id;
 	const duplicate=(data,name)=>data.folders.some(f=>
 		f.id!==folder?.id&&f.parent===parentId&&f.name.toLowerCase()===name.toLowerCase());
-	const prompt=ask(folder?'프로젝트 이름 변경':parent?'새 폴더':'새 프로젝트',
+	const prompt=sessionAsk(folder?'프로젝트 이름 변경':parent?'새 폴더':'새 프로젝트',
 		'대화 목록에서만 적용됩니다. 작업 폴더와 서버 파일은 그대로 유지됩니다.',
 		folder?'저장':'만들기',{input:'프로젝트 이름',initial:folder?.name||'',limit:48,scope:parent?.path||folder?.path});
-	const field=$('decision').querySelector('input');
-	const message=$('decisionText'),description=message.textContent;
+	const field=sessionDocument.getElementById('decision').querySelector('input');
+	const message=sessionDocument.getElementById('decisionText'),description=message.textContent;
 	const validate=()=>{
 		const value=field.value.trim();
 		const taken=duplicate(readProjects(),value);
 		message.textContent=taken?'이 위치에 같은 이름의 폴더가 있습니다.':description;
 		field.setAttribute('aria-invalid',String(taken));
-		$('decisionAccept').disabled=!value||taken;
+		sessionDocument.getElementById('decisionAccept').disabled=!value||taken;
 	};
 	field.addEventListener('input',validate);
 	const name=await prompt;
@@ -5629,7 +5675,7 @@ async function editProjectFolder(folder,parent){
 async function deleteProjectFolder(folder){
 	const hasChildren=readProjects().folders.some(f=>f.parent===folder.id);
 	const detail='직접 담긴 대화는 미분류로 이동합니다. '+(hasChildren?'하위 폴더는 한 단계 위로 이동합니다. ':'')+'서버의 파일과 세션은 삭제되지 않습니다.';
-	if(!await ask('프로젝트 폴더를 삭제할까요?',detail,'프로젝트 삭제',{scope:folder.path||folder.name,warning:true}))return false;
+	if(!await sessionAsk('프로젝트 폴더를 삭제할까요?',detail,'프로젝트 삭제',{scope:folder.path||folder.name,warning:true}))return false;
 	const data=readProjects();
 	data.folders=data.folders.filter(f=>f.id!==folder.id);
 	for(const child of data.folders)if(child.parent===folder.id)child.parent=folder.parent;
@@ -5766,7 +5812,7 @@ function folderActions(group,head,toggle,f,restore){
 function startProject(folder,provider){
 	if(!shelf.canSwitchChat('chat'))return;
 	if(provider&&provider!==agent.value&&shelf.scope().bot)return notice('봇에 지정된 에이전트만 사용할 수 있습니다.');
-	if($('popup').open)$('popup').close();
+	closeSessionDialog();
 	folded.delete(folder.id);
 	projectSearch.value='';
 	if(provider&&provider!==agent.value){
@@ -5805,7 +5851,7 @@ function drawRail(){
 	closeFolderOptions();
 	projectList.replaceChildren();
 	const groups=new Map();
-	for(const s of mergedHistory(data)){
+	for(const s of mergedHistory(data).rows){
 		const k=projectOf(data,s);
 		if(!groups.has(k))groups.set(k,[]);
 		groups.get(k).push(s);
@@ -5888,7 +5934,6 @@ function drawRail(){
 			}
 			if(s.id&&s.id===selected)row.setAttribute('aria-current','true');
 			if(s.running)el('i','',row).title='작업 중';
-			else if(!f.id&&s.host!==active.host)el('small',s.host,row);
 		}
 		if(!list.childElementCount&&!data.folders.some(child=>child.parent===f.id))button(list,'첫 세션 시작',()=>startProject(f)).className='railEmpty';
 	}
@@ -5899,7 +5944,7 @@ window.addEventListener('storage',e=>{
 	if(e.key==='agentcode.removedChat'&&e.newValue){forgetSession(e.newValue);historyDraw?.(true)}
 	else if(e.key!==projectStorage)return;
 	drawRail();
-	$('threads')?.refreshNames?.();
+	sessionElement('threads')?.refreshNames?.();
 	if(connected)send({op:'list'});
 });
 
@@ -5964,7 +6009,7 @@ function otherProfileRows(profile,signal){
 	});
 }
 function showHistory(organizeCurrent=false) {
-	const panel = el('div', '', dialog('대화 및 프로젝트'));
+	const panel = el('div', '', sessionDialog('대화 및 프로젝트'));
 	panel.id = 'historyPanel';
 	const profiles=historyProfiles(),extra=[],requests=new AbortController();
 	panel.forget=id=>{const i=extra.findIndex(s=>s.id===id);if(i>=0)extra.splice(i,1);};
@@ -5983,10 +6028,20 @@ function showHistory(organizeCurrent=false) {
 	const host = el('select', '', filters);
 	host.id = 'historyHost';
 	host.setAttribute('aria-label', '서버 필터');
-	host.add(new Option('전체 서버', ''));
-	const accessible=shelf.scope().account||shelf.scope().bot?[]:hosts.filter(name=>!removedHosts.has(name));
-	for (const name of new Set([active.host,...accessible,...store.map((s) => s.host),...projectCopies(readProjects()).map(s=>s.host)]))
-		host.add(new Option(name === 'Local' ? name : 'SSH · ' + name, name));
+	// Filter only the hosts represented here. Listing a foreign project
+	// must not query unrelated CLI history on that server.
+	function updateHosts(rows){
+		const names=[active.host,...[...new Set(rows.map(s=>s.host))].filter(h=>h!==active.host).sort()];
+		const value=host.disabled?'':host.value;
+		if(host.dataset.hosts!==JSON.stringify(names)){
+			host.dataset.hosts=JSON.stringify(names);
+			host.replaceChildren();
+			if(names.length>1)host.add(new Option('현재 서버 + 프로젝트',''));
+			for(const name of names)host.add(new Option(name==='Local'?name:'SSH · '+name,name));
+		}
+		host.disabled=filter===''||names.length===1;
+		host.value=host.disabled?active.host:names.includes(value)?value:'';
+	}
 	const tabs = el('div', '', panel);
 	tabs.className = 'agentTabs';
 	let provider = '';
@@ -6052,7 +6107,7 @@ function showHistory(organizeCurrent=false) {
 		if(await deleteProjectFolder(folder)){filter='*';draw();}
 	}
 	function move(data,s,id){
-		if(id&&!data.folders.some(f=>f.id===id))return;
+		if(!inSessionScope(data,s)||(id&&!data.folders.some(f=>f.id===id)))return;
 		const keys=projectKeys(s);
 		for(const k of keys)delete data.members[k];
 		if(id){
@@ -6144,12 +6199,13 @@ function showHistory(organizeCurrent=false) {
 		list.replaceChildren();
 		for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.agent === provider));
 		const q = search.value.toLowerCase().trim();
-		const data=readProjects(),all=mergedHistory(data,hidden,extra);
-		toggleHidden.hidden=!hidden&&!Object.keys(data.hiddenThreads||{}).length;
+		const data=readProjects(),{rows:all,hasHidden}=mergedHistory(data,hidden,extra);
+		toggleHidden.hidden=!hidden&&!hasHidden;
 		toggleHidden.textContent=hidden?'목록으로':'숨긴 세션';
 		projects.hidden=hidden;
 		const tree=projectTree(data);
 		drawFolders(tree,data,all);
+		updateHosts(all);
 		const folders=new Map(tree.map(f=>[f.id,f]));
 		const group=new Set([filter,...tree.filter(f=>f.ancestors.some(a=>a.id===filter)).map(f=>f.id)]);
 		const matches = all.filter(
@@ -6198,14 +6254,7 @@ function showHistory(organizeCurrent=false) {
 		list.scrollTop=scroll;
 	}
 	search.oninput = () => draw();
-	host.onchange=()=>{
-		const name=host.value;
-		if(name&&accessible.includes(name)){
-			const w=name===active.host?active:lastWorkspace(name)||pool.workspaces(name)[0]?.workspace;
-			if(w)loadRemoteHistory(w);
-		}
-		draw();
-	};
+	host.onchange=()=>draw();
 	search.onkeydown = (e) => {
 		if (e.isComposing) return;
 		if (e.key === 'Enter') list.querySelector('button')?.click();
@@ -6235,8 +6284,18 @@ function showHistory(organizeCurrent=false) {
 		if(e.key===projectStorage&&panel.isConnected){chooser.hidden=true;draw(true);}
 	};
 	window.addEventListener('storage',syncProjects);
-	$('popup').addEventListener('close',()=>window.removeEventListener('storage',syncProjects),{once:true});
-	$('popup').addEventListener('close',()=>{requests.abort();historyDraw=null;openingThread=null;},{once:true});
+	// A subview can replace the history panel without closing the dialog.
+	const release=()=>{
+		window.removeEventListener('storage',syncProjects);
+		sessionPopup.removeEventListener('close',onClose);
+		requests.abort();
+		historyDraw=null;
+		openingThread=null;
+		delete sessionPopup.releaseHistory;
+	};
+	const onClose=()=>{if(!sessionPopup.open)release();};
+	sessionPopup.releaseHistory=release;
+	sessionPopup.addEventListener('close',onClose);
 	draw();
 	search.focus();
 	if(organizeCurrent===true&&selected)chooseProject((recentProjectSession?.id===selected&&recentProjectSession)||store.find(s=>s.id===selected)||{
@@ -6244,8 +6303,9 @@ function showHistory(organizeCurrent=false) {
 	});
 }
 async function resume() {
-	$('popup').close();
-	const id = await ask('세션 이어가기', agents[agent.value] + ' 세션 ID를 입력하세요.', '이어가기', {input: '세션 ID', limit: 128});
+	closeSessionDialog();
+	if($('popup').open)$('popup').close();
+	const id = await sessionAsk('세션 이어가기', agents[agent.value] + ' 세션 ID를 입력하세요.', '이어가기', {input: '세션 ID', limit: 128});
 	if (!id) return;
 	if (!/^[a-zA-Z0-9][\w.:-]{0,127}$/.test(id)) return notice('Invalid session ID');
 	const previous=store.find(s=>s.ref===id&&s.agent===agent.value&&key(s)===key(active));
@@ -6416,7 +6476,7 @@ function connect() {
 				loadFiles = false;
 				pendingSource = null;
 			}
-			if ($('threads')) $('threads').textContent = msg.warning;
+			if (sessionElement('threads')) sessionElement('threads').textContent = msg.warning;
 			return;
 		}
 		if (msg.files) {
@@ -6472,7 +6532,7 @@ function connect() {
 		}
 		if (msg.list) {
 			store = msg.list;
-			$('runningChats')?.refresh?.();
+			sessionElement('runningChats')?.refresh?.();
 			const projects=readProjects();
 			let changed=false;
 			for(const row of store)if(indexProject(projects,row))changed=true;
@@ -6559,7 +6619,7 @@ function connect() {
 		}
 		if (msg.session?.id !== selected || !msg.turn) return;
 		rememberNative(msg.session);
-		if(!msg.session.running)$('runningChats')?.refresh?.();
+		if(!msg.session.running)sessionElement('runningChats')?.refresh?.();
 		const t = msg.turn,
 			prev = conversation.at(-1);
 		if(prev?.id===t.id&&prev.recoveredReply&&agyReplyPrefix(prev.recoveredReply,prev.replyPositions,visibleAnswer(t).trim())){
@@ -6699,12 +6759,13 @@ function inventory(kind,initial=''){
 		}});
 }
 function runningPanel(){
-	const view=dialog('실행 중인 대화');
+	const view=sessionDialog('실행 중인 대화');
 	const list=el('div','',view);list.id='runningChats';
 	function paint(){
-		if(!list.isConnected||!$('popup').open)return;
+		if(!list.isConnected||!sessionPopup.open)return;
 		list.replaceChildren();
-		for(const s of store.filter(row=>row.running)){
+		const data=readProjects();
+		for(const s of store.filter(row=>row.running&&inSessionScope(data,row))){
 			const line=el('div','',list);line.className='projectChat';
 			historyRow(line,s,()=>openHistoryRow(s));
 		}
