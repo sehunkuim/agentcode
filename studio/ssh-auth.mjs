@@ -7,7 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 const run=promisify(execFile);
 const helper=path.resolve(import.meta.dirname,fs.existsSync(path.join(import.meta.dirname,'ssh-prompt.exe'))?'ssh-prompt.exe':'dist/win/ssh-prompt.exe');
 const profiles=new Map();
@@ -35,23 +35,47 @@ export function workspaceStep(host,stage,code){
  if(!trace||trace.state!=='ok'||Date.now()-trace.started>120000)return;
  mark(trace,stage,code);
 }
+function endpoint(config){
+ const hostname=config.match(/^hostname (\S+)/mi)?.[1],port=config.match(/^port (\d+)/mi)?.[1];
+ const user=config.match(/^user (.+)/mi)?.[1]?.trim(),alias=config.match(/^hostkeyalias (\S+)/mi)?.[1];
+ if(!hostname||!user||!port)return;
+ // OpenSSH versions differ on whether HostKeyAlias is used for the prompt.
+ const names=[...new Set([alias,hostname].filter(Boolean).map(h=>user+'@'+h))];
+ return {hostname,user,port,alias,names};
+}
 async function routeFor(trace,config,signal){
- // Only report literal, named aliases. Never evaluate a ProxyCommand.
+ // Inspect only. The actual ssh process always gets the original host alias.
+ // Keep addresses and user names out of traces, even for user@host:port.
  for(let depth=0;depth<6;depth++){
-  const jump=config.match(/^proxyjump ([\w.,-]+)\s*$/mi)?.[1];
+  const jump=config.match(/^proxyjump (\S+)/mi)?.[1];
   const forward=config.match(/^proxycommand (?:ssh|ssh\.exe) -W %h:%p ([\w.-]+)\s*$/mi)?.[1];
   if(!jump&&!forward){
-   if(/^proxy(?:command|jump) /mi.test(config))trace.proxy=true;
+   if(/^proxycommand /mi.test(config))trace.proxy=true;
    break;
   }
   const hops=(jump||forward).split(',');
-  if(hops.some(h=>!/^[\w][\w-]{0,63}$/.test(h)||trace.route.includes(h)))break;
-  trace.route.unshift(...hops);
-  if(hops.length>1)break;
+  if(hops.every(h=>/^[\w][\w-]{0,63}$/.test(h)&&!trace.route.includes(h)))trace.route.unshift(...hops);
+  else trace.proxy=true;
+  if(hops.length!==1)break;
+  const spec=hops[0].match(/^(?:([\w.-]+)@)?([\w][\w.-]*|\[[\da-f:]+\])(?::(\d{1,5}))?$/i);
+  if(!spec)break;
+  const [,user,name,port]=spec;
+  const args=['-G'];
+  if(user)args.push('-l',user);
+  if(port)args.push('-p',port);
+  args.push(name.replace(/^\[|\]$/g,''));
   try{
-   config=(await run(ssh,['-G',hops[0]],{windowsHide:true,timeout:1500,signal})).stdout;
+   config=(await run(ssh,args,{windowsHide:true,timeout:2500,signal})).stdout;
   }catch{break}
+  // No password guessing across opaque commands or multiple gateways.
+  if(!/^proxy(?:jump|command) /mi.test(config)){
+   if(jump&&depth===0)return endpoint(config);
+   break;
+  }
  }
+}
+function jumpRef(host,target,jump){
+ return createHash('sha256').update(JSON.stringify([host,target,jump])).digest('hex');
 }
 function progress(trace,line){
  if(/^debug1: Executing proxy command:/i.test(line))mark(trace,'proxy');
@@ -64,16 +88,20 @@ function progress(trace,line){
  if(/^Authenticated to |^debug1: Authentication succeeded/i.test(line))mark(trace,'authenticated');
  if(/^debug1: Sending command:/i.test(line))mark(trace,'command');
 }
-function failure(reason,trace){
+function failure(reason,trace,probe){
  if(/REMOTE HOST IDENTIFICATION HAS CHANGED|POSSIBLE DNS SPOOFING/i.test(reason))return 'changed';
  if(/Could not resolve hostname|name or service not known/i.test(reason))return 'dns';
- if(/timed out|timeout, server/i.test(reason))return 'timeout';
- if(/connection refused/i.test(reason))return 'refused';
+ if(/bad configuration|bad owner|bad permissions|cannot execute command-line and remote command/i.test(reason))return 'config';
  if(/administratively prohibited|stdio forwarding failed|channel \d+: open failed/i.test(reason))return 'forward';
  if(/host key verification failed/i.test(reason))return 'hostkey';
- if(/bad configuration|bad owner|bad permissions|cannot execute command-line and remote command/i.test(reason))return 'config';
+ if(probe.jumpRequested&&!probe.jumpAnswered)return 'jumpRequired';
+ const denied=reason.match(/(?:^|\n)([^\r\n]+): Permission denied \(/i)?.[1];
+ if(probe.jumpDenied||(denied&&probe.jump?.names.includes(denied)))return 'jumpDenied';
+ if(/timed out|timeout, server/i.test(reason))return 'timeout';
+ if(/connection refused/i.test(reason))return 'refused';
  if(/no matching (?:host key|key exchange|cipher)/i.test(reason))return 'negotiation';
- if(trace.events.some(e=>e.stage==='authenticated'))return 'command';
+ if(/permission denied|passphrase|load key/i.test(reason))return;
+ if(trace.events.some(e=>e.stage==='command'))return 'command';
  if(trace.events.some(e=>e.stage==='proxy')&&!trace.events.some(e=>e.stage==='handshake'))return 'proxy';
  if(/connection closed|connection reset/i.test(reason))return 'dropped';
 }
@@ -82,6 +110,7 @@ function dispose(profile){
  if(!profile)return;
  clearTimeout(profile.timer);
  profile.secret?.fill(0);
+ profile.jumpSecret?.fill(0);
  if(profile.temporary)try{fs.unlinkSync(profile.temporary);}catch{}
 }
 export function forgetSsh(host){
@@ -94,7 +123,7 @@ export async function pickIdentity(){
 }
 function askpass(profile,probe){
  const name='agentcode-ssh-'+randomBytes(16).toString('hex');
- let used=false;
+ let used=false,jumpUsed=false;
  const pipe=net.createServer(socket=>{
   socket.setTimeout(4000,()=>socket.destroy());
   socket.on('error',()=>socket.destroy());
@@ -110,7 +139,21 @@ function askpass(profile,probe){
     mark(probe.trace,'fingerprint');
     return socket.end(Buffer.from(fingerprint===probe.trust?'yes':'no').toString('base64')+'\n');
    }
-   const password=profile.method==='password'&&question===profile.endpoint+"'s password:";
+   const matches=names=>names?.some(name=>question===name+"'s password:");
+   const target=matches(profile.names);
+   if(matches(profile.jump?.names)){
+    if(target){if(probe)mark(probe.trace,'otherPrompt');return socket.end('\n');}
+    if(probe){
+     probe.jumpRequested=true;
+     mark(probe.trace,'jumpPrompt');
+     if(jumpUsed)probe.jumpDenied=true;
+    }
+    if(jumpUsed||!profile.jumpSecret?.length)return socket.end('\n');
+    jumpUsed=true;
+    if(probe){probe.jumpAnswered=true;mark(probe.trace,'jumpPassword');}
+    return socket.end(profile.jumpSecret.toString('base64')+'\n');
+   }
+   const password=profile.method==='password'&&target;
    // Windows OpenSSH limits the displayed key path to 100 bytes.
    const normalize=s=>s.replaceAll('\\','/').toLowerCase();
    const passphrase=profile.method==='key'&&[profile.identity,Buffer.from(profile.identity).subarray(0,100).toString()].some(
@@ -148,6 +191,7 @@ export function spawnSsh(host,args,opts,profile=profiles.get(host),probe){
   const rest=args.filter((v,i)=>!(v==='-o'&&/^(?:BatchMode|StrictHostKeyChecking)=/.test(args[i+1]))&&
    !(args[i-1]==='-o'&&/^(?:BatchMode|StrictHostKeyChecking)=/.test(v)));
   const child=spawn(ssh,[...options,...rest],{...opts,env:prompt.env});
+  child.once('exit',prompt.close);
   child.once('close',prompt.close);
   if(!probe)child.trackSsh=(stage,code)=>workspaceStep(host,stage,code);
   return child;
@@ -176,14 +220,15 @@ export async function sshLogin(request,signal){
   const value=method==='password'?request.password:method==='key'?request.passphrase??'':'';
   if(typeof value!=='string'||value.length>4096||/[\r\n\0]/.test(value)||method==='password'&&!value)return invalid();
   const {stdout}=await run(ssh,['-G',host],{windowsHide:true,timeout:5500,signal});
-  const hostname=stdout.match(/^hostname (\S+)/m)?.[1],port=stdout.match(/^port (\d+)/m)?.[1],user=stdout.match(/^user (.+)/m)?.[1]?.trim();
-  if(!hostname||!user||!port)return {ok:false,code:'config'};
-  await routeFor(trace,stdout,signal);
+  const target=endpoint(stdout);
+  if(!target)return {ok:false,code:'config'};
+  const jump=await routeFor(trace,stdout,signal);
+  const ref=jump&&jumpRef(host,target,jump);
+  const jumpPassword=request.jumpPassword??'';
+  if(typeof jumpPassword!=='string'||jumpPassword.length>4096||/[\r\n\0]/.test(jumpPassword))return invalid();
+  if(jumpPassword&&(!jump||request.jumpRef!==ref))return {ok:false,code:'routeChanged'};
   mark(trace,'resolved');
-  // OpenSSH uses HostKeyAlias instead of the transport address in
-  // the password prompt for forwarded hosts. Only match the resolved target.
-  const hostKeyAlias=stdout.match(/^hostkeyalias (\S+)/m)?.[1];
-  profile={method,secret:Buffer.from(value),hostname,user,port,endpoint:user+'@'+(hostKeyAlias||hostname)};
+  profile={method,secret:Buffer.from(value),...target,jump,jumpSecret:Buffer.from(jumpPassword)};
   if(method==='key'){
    if(typeof request.identity!=='string'||/[\r\n\0]/.test(request.identity))return invalid();
    let file=request.identity.trim().replace(/^~(?=[\\/])/,os.homedir());
@@ -200,8 +245,8 @@ export async function sshLogin(request,signal){
    fs.writeFileSync(file,key+'\n',{flag:'wx',mode:0o600});
    profile.identity=profile.temporary=file;
   }
-  if(hostKeyAlias)mark(trace,'alias');
-  const probe={trust,trace};
+  if(target.alias)mark(trace,'alias');
+  const probe={trust,trace,jump};
   mark(trace,'start');
   const child=spawnSsh(host,['-T','-o','ConnectTimeout=10','-o','ClearAllForwardings=yes','-o','PermitLocalCommand=no',host,'exit 0'],
    {windowsHide:true,stdio:['ignore','ignore','pipe'],timeout:22000,signal},profile,probe);
@@ -214,12 +259,23 @@ export async function sshLogin(request,signal){
    pendingLine=lines.pop().slice(-2048);
    for(const line of lines)progress(trace,line);
   });
-  const exit=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)});
+  // A Windows jump process can retain stderr after the main ssh exits.
+  // Allow the last diagnostic to drain, without waiting forever for close.
+  const exit=await new Promise((resolve,reject)=>{
+   let drain;
+   child.once('error',reject);
+   child.once('exit',code=>{drain=setTimeout(()=>{child.stderr.destroy();resolve(code)},100)});
+   child.once('close',code=>{clearTimeout(drain);resolve(code)});
+  });
   if(Number.isInteger(exit))trace.exit=exit;
   if(exit!==0){
-   if(child.killed)return {ok:false,code:'timeout'};
+   if(signal?.aborted)return {ok:false,code:'cancelled'};
    if(probe.fingerprint&&probe.fingerprint!==trust)return {ok:false,code:'untrusted',fingerprint:probe.fingerprint};
-   const failed=failure(reason,trace);
+   const failed=failure(reason,trace,probe);
+   if(failed==='jumpRequired'||(failed==='jumpDenied'&&probe.jumpRequested)){
+    return {ok:false,code:failed,jumpRef:ref,jumpName:trace.route.length===2?trace.route[0]:undefined};
+   }
+   if(child.killed)return {ok:false,code:'timeout'};
    if(failed)return {ok:false,code:failed};
    if(method==='password'&&!probe.answered&&trace.events.some(e=>e.stage==='otherPrompt'))return {ok:false,code:'prompt'};
    const methods=reason.match(/Permission denied \(([^)]+)\)/i)?.[1];
@@ -229,6 +285,7 @@ export async function sshLogin(request,signal){
    return {ok:false,code:'network'};
   }
   if(signal?.aborted)return {ok:false,code:'unknown'};
+  if(!probe.jumpAnswered){profile.jumpSecret.fill(0);profile.jumpSecret=undefined;}
   forgetSsh(host);
   profile.timer=setTimeout(()=>forgetSsh(host),8*3600000);
   profile.timer.unref();

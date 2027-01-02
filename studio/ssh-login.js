@@ -19,6 +19,9 @@ const failures = {
 	config: 'SSH 설정을 읽지 못했습니다. 설정 파일의 구문과 권한을 확인하세요.',
 	negotiation: '서버와 호환되는 SSH 암호화 방식을 찾지 못했습니다. 서버 관리자에게 문의하세요.',
 	command: '인증 후 원격 명령 실행에 실패했습니다. 계정의 셸과 실행 권한을 확인하세요.',
+	jumpRequired: '경유 서버가 비밀번호를 요청했습니다. 목적지 계정과 구분해 입력하세요.',
+	jumpDenied: '경유 서버 인증이 거절됐습니다. 경유 계정의 암호나 SSH 설정의 키를 확인하세요.',
+	routeChanged: 'SSH 접속 경로가 바뀌어 비밀번호를 전송하지 않았습니다. 새 경로로 다시 연결하세요.',
 	proxy: '경유 서버 연결에 실패했습니다. ProxyJump 또는 ProxyCommand 설정과 경유 서버 인증을 확인하세요.',
 	dropped: '서버와의 연결이 끊겼습니다. 네트워크를 확인한 뒤 다시 연결하세요.',
 	prompt: '비밀번호 요청이 선택한 계정과 일치하지 않아 전송하지 않았습니다. 경유 서버와 SSH 계정 설정을 확인하세요.',
@@ -31,6 +34,7 @@ const stages = {
 	config: 'SSH 설정 읽기', resolved: '접속 경로 확인', alias: '호스트 키 별칭 적용', start: 'OpenSSH 실행',
 	proxy: '프록시 실행', tcp: 'TCP 연결 시작', handshake: 'SSH 프로토콜 확인', key: '서버 호스트 키 수신',
 	trusted: '등록된 호스트 키와 일치', fingerprint: '서버 지문 확인 요청', methods: '서버 허용 방식',
+	jumpPrompt: '경유 서버에서 비밀번호 요청', jumpPassword: '경유 서버에 비밀번호 전달',
 	otherPrompt: '다른 계정의 비밀번호 요청 차단', password: '비밀번호 전달', passphrase: '개인키 암호 전달',
 	authenticated: '인증 성공', command: '원격 명령 전송', ready: 'SSH 연결 성공', failed: '연결 중단',
 	folder: '폴더 열기', workspace: '작업공간 열기', terminal: '터미널 연결', chat: '채팅 연결', extensions: '확장 호스트 연결'
@@ -44,6 +48,7 @@ const outcomes = {
 	busy: '이미 연결 중', cancelled: '취소됨', untrusted: '지문 확인', dns: '호스트 조회 실패',
 	timeout: '시간 초과', refused: '연결 거부', forward: '포트 전달 실패', hostkey: '호스트 키 검증 실패',
 	config: '설정 오류', negotiation: 'SSH 협상 실패', command: '원격 명령 실패', proxy: '경유 서버 연결 실패',
+	jumpRequired: '경유 서버 인증 필요', jumpDenied: '경유 서버 인증 실패', routeChanged: '접속 경로 변경',
 	dropped: '연결 끊김', prompt: '계정 불일치', helper: '비밀번호 전달 실패'
 };
 const failureText = code => Object.hasOwn(failures, code) ? failures[code] : failures.unknown;
@@ -191,6 +196,10 @@ export async function sshLogin(host, {request, showTrace = false}) {
 	add(box, 'h2', 'SSH 연결').id = 'decisionTitle';
 	add(box, 'code', host).id = 'sshHost';
 	const settings = add(box, 'fieldset');
+	const jumpPanel = add(settings, 'section');
+	jumpPanel.hidden = true;
+	const jumpPassword = field(jumpPanel, 'jumpPassword', '경유 서버 비밀번호', 'password');
+	let jumpRef;
 	const methods = add(settings, 'div');
 	methods.setAttribute('role', 'group');
 	methods.setAttribute('aria-label', '인증 방법');
@@ -243,7 +252,7 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		panels[name].querySelector('input').focus();
 	}
 	function update() {
-		connect.disabled = settings.disabled || (!verify.hidden ? !trust.checked :
+		connect.disabled = settings.disabled || (!jumpPanel.hidden && !jumpPassword.value) || (!verify.hidden ? !trust.checked :
 			method === 'password' ? !password.value : method === 'key' && !identity.value.trim());
 	}
 	function error(message, input) {
@@ -286,6 +295,7 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		const args = method === 'password' ? {method, password: password.value} :
 			method === 'key' ? {method, identity: identity.value.trim(), passphrase: passphrase.value} :
 			{method, publicKey: publicKey.value.trim()};
+		if (!jumpPanel.hidden) Object.assign(args, {jumpRef, jumpPassword: jumpPassword.value});
 		if (!verify.hidden && trust.checked) args.trust = fingerprint.textContent;
 		trace.start();
 		const result = await send('sshLogin', args);
@@ -298,8 +308,18 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		fingerprint.textContent = confirm ? result.fingerprint : '';
 		trust.checked = false;
 		connect.textContent = confirm ? '신뢰하고 연결' : '다시 연결';
+		const gateway = ['jumpRequired', 'jumpDenied'].includes(result?.code) && /^[a-f0-9]{64}$/.test(result.jumpRef);
+		if (gateway || result?.code === 'routeChanged') {
+			jumpPanel.hidden = !gateway;
+			jumpPassword.value = '';
+			jumpRef = gateway ? result.jumpRef : undefined;
+			const name = /^[\w][\w-]{0,63}$/.test(result.jumpName || '') ? ' · ' + result.jumpName : '';
+			jumpPassword.parentElement.firstChild.textContent = '경유 서버 비밀번호' + name;
+			password.parentElement.firstChild.textContent = gateway ? '목적지 비밀번호 · ' + host : '계정 비밀번호';
+		}
 		update();
 		if (confirm) return trust.focus();
+		if (gateway) return error(failureText(result.code), jumpPassword);
 		const input = method === 'password' ? password : method === 'agent' ? publicKey :
 			result?.code === 'passphrase' ? passphrase : identity;
 		error(failureText(result?.code), input);
@@ -312,7 +332,7 @@ export async function sshLogin(host, {request, showTrace = false}) {
 		box.onclose = () => {
 			trace.close();
 			if (box.returnValue !== 'connected') controller.abort();
-			password.value = passphrase.value = identity.value = publicKey.value = '';
+			jumpPassword.value = password.value = passphrase.value = identity.value = publicKey.value = '';
 			box.remove();
 			resolve(box.returnValue === 'connected');
 		};

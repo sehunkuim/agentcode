@@ -372,8 +372,13 @@ function cancelSwitch() {
 	$('targets').removeAttribute('aria-busy');
 	$('switchStatus')?.remove();
 }
+// OpenSSH can report a failed jump as a disconnected anonymous peer.
+const sshForwardFailure=/stdio forwarding failed|administratively prohibited|channel \d+: open failed/i;
+const sshProxyFailure=/\bUNKNOWN port 65535\b|during banner exchange|proxyjump|proxy command failed/i;
 function sshAuthFailure(error){
-	return /permission denied \(|publickey|authentication failed|host key verification failed|no supported authentication/i.test(error.message);
+	if(sshForwardFailure.test(error.message)||/host identification has changed|could not resolve hostname/i.test(error.message))return false;
+	return /permission denied \(|publickey|authentication failed|host key verification failed|no supported authentication/i.test(error.message)
+		||sshProxyFailure.test(error.message);
 }
 // Record ordinary sidebar opens too, including failures before a login dialog.
 // Only stage IDs and elapsed time are shared across these workspace frames.
@@ -390,9 +395,9 @@ async function openSshFolder(host,read){
 	}catch(error){
 		attempt.state=[
 			[/host identification has changed/i,'changed'],[/host key verification failed/i,'hostkey'],
-			[/timed out|timeout/i,'timeout'],[/could not resolve/i,'dns'],[/connection refused/i,'refused'],
-			[/stdio forwarding failed|administratively prohibited/i,'forward'],
+			[sshForwardFailure,'forward'],[/could not resolve/i,'dns'],
 			[/permission denied \(publickey\)/i,'publickey'],[/permission denied \(|authentication failed/i,'auth'],
+			[sshProxyFailure,'proxy'],[/timed out|timeout/i,'timeout'],[/connection refused/i,'refused'],
 			[/not found|no such file|not a directory/i,'folder']
 		].find(([pattern])=>pattern.test(error.message))?.[1]||'network';
 		throw error;
@@ -472,10 +477,13 @@ async function open(w, id, afterCheck, botId, historyTarget, triedLogin=false, p
 		if (!valid() || e.name === 'AbortError') return;
 		pool.cancel();
 		if(e.name==='TimeoutError')return notice(w.host+' · 폴더 연결 시간이 초과되었습니다. SSH 연결 상태를 확인하세요.');
+		if(w.host!=='Local'&&sshForwardFailure.test(e.message)){
+			return notice(w.host+' · 경유 서버에서 목적지로 연결하지 못했습니다. 목적지 SSH 포트와 경유 서버의 포트 전달 상태를 확인하세요.');
+		}
 		if(!triedLogin&&w.host!=='Local'&&sshAuthFailure(e)){
 			clearTimeout(indicator);
 			$('switchStatus')?.remove();
-			if(await authenticateSsh(w.host)&&valid())return open(w,id,afterCheck,botId,historyTarget,true);
+			if(await authenticateSsh(w.host,sshProxyFailure.test(e.message))&&valid())return open(w,id,afterCheck,botId,historyTarget,true);
 			return;
 		}
 		if (!$('popup').open && (e.name.startsWith('EntryNotFound') || e.name.startsWith('EntryNotADirectory'))) {
