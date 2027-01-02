@@ -129,3 +129,36 @@ with tempfile.TemporaryDirectory() as d, patch.object(turn,'emit') as report, pa
   assert rows['DemoApp/.gitignore']['snapshot']==['build/\n','build/\n*.tmp\n']
   print('PASS capped shell redirect checkpoints, cwd, append, heredoc and remote path isolation')
  finally:os.chdir(original)
+
+# Replaying the entire workspace state on every log write used to exhaust
+# SSH history. Never throttle the final state or an explicit edit.
+with tempfile.TemporaryDirectory() as d:
+ try:
+  os.chdir(d)
+  target=P('scheduler.py')
+  target.write_text('before')
+  log=P('metrics.csv')
+  log.write_text('before')
+  tracker=turn.Changes()
+  tracker.explicit.add('scheduler.py')
+  with patch.object(turn,'emit',return_value=240000) as report:
+   target.write_text('after')
+   for i in range(100):
+    log.write_text('row'+str(i)*i)
+    tracker.refresh(background=True)
+   assert 1<report.call_count<50,report.call_count
+   count=report.call_count
+   target.write_text('explicit edit')
+   tracker.refresh(background=True)
+   assert report.call_count==count+1
+   log.write_text('final metric')
+   tracker.refresh(background=True)
+   assert report.call_count==count+1
+   tracker.refresh()
+   assert report.call_count==count+2
+   rows={c['file']:c for c in report.call_args.kwargs['changes']}
+   assert rows['scheduler.py']['snapshot']==['before','explicit edit']
+   assert rows['metrics.csv']['snapshot']==['before','final metric']
+   print('PASS repeated previews coalesced, explicit edit and final log kept')
+ finally:
+  os.chdir(original)

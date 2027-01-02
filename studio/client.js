@@ -3035,9 +3035,10 @@ function drawQueue(rows,paused){
 		label.title=[item.text,item.extra,agents[agent.value],item.model,item.mode].filter(Boolean).join('\n');
 		if(item.images)el('small','첨부 '+item.images,line);
 		if(item.steering||item.interrupting){el('small','전달 중…',line);return;}
-		const now=button(line,'지금 보내기',()=>{
+		const interrupt=immediateAction(item)==='interrupt';
+		const now=button(line,interrupt?'중단 후 보내기':'지금 보내기',()=>{
 			if(selected===id)queueAction('queueNow',item.key,{immediate:immediateAction(item)});
-		},!busy?'먼저 보내기':canSteer(item)?'현재 응답에 추가로 전달':'현재 응답을 중단하고 먼저 보내기');
+		},!busy?'먼저 보내기':canSteer(item)?'현재 응답에 추가로 전달':'현재 응답을 중단하고 먼저 보내기 · 실행 중인 명령도 중단될 수 있습니다');
 		now.className='queueNow';
 		iconAction(line,'rename','대기 메시지 수정',async()=>{
 			const text=await ask('대기 메시지 수정','저장할 때까지 원래 전송 순서는 유지됩니다.','저장',{
@@ -3130,7 +3131,8 @@ function updateControls() {
 	const waiting=busy||queued.length>0;
 	$('send').replaceChildren();
 	icon($('send'),waiting?'queue':'send');
-	$('send').title = waiting?'대기열에 추가 (Enter) · 지금 보내기 (Ctrl+Enter)':'Send';
+	const immediate=immediateAction({...optionState(),images:uploads.length});
+	$('send').title = waiting?'대기열에 추가 (Enter) · '+(immediate==='interrupt'?'중단 후 보내기':'지금 보내기')+' (Ctrl+Enter)':'Send';
 	draft.placeholder=waiting?'메시지 추가 · Enter로 대기열에 넣기':'코드에 대해 질문하거나 수정을 요청하세요';
 	$('send').setAttribute('aria-label', $('send').title);
 	updateSendState();
@@ -3480,9 +3482,11 @@ function replaceMath(root, formulas) {
 function protectMath(text, formulas) {
 	// Preserve code and escaped dollar signs before Markdown consumes backslashes.
 	return text.replace(
-		/(^[ \t]{0,3}(?:\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$|(?![\s\S])))|(\x60+[^\n\x60]*\x60+|\\\$)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)|(?<![\w$])\$(?![\s$])((?:\\.|[^\n$\\])+?)(?<!\s)\$(?![\w$])|(?<=[\x60)\]}])\*\*([가-힣])/gm,
+		/(^[ \t]{0,3}(?:\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$|(?![\s\S])))|(\x60+[^\n\x60]*\x60+|\\\$)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)|(?<![\w$])\$(?![\s$])((?:\\.|[^\n$\\])+?)(?<!\s)\$(?![\w$])|(?<=[\x60)\]}])\*\*([가-힣])|(?<![\\~/])~(?=\d)/gm,
 		(all, fence, code, block, square, round, inline, suffix) => {
 			if (code) return all;
+			// A pair of numeric ranges can otherwise strike out an entire report.
+			if (all==='~') return '\\~';
 			// In **(formula)**이 or **`code`**는, CommonMark treats the closing
 			// stars as literal punctuation. An entity keeps the Korean suffix
 			// intact in the rendered text without inserting a copyable space.
@@ -4221,7 +4225,11 @@ function renderTurn(t, working, target=stream) {
 	const denied=emptyReply&&Object.values(t.activities||{}).some(deniedAction);
 	const oldEmpty=t.error==='No response received. Check your agent account.';
 	const recoveredError=(t.recoveredReply||t.recoveredNative)&&(oldEmpty||t.error==='에이전트가 작업 후 최종 답변을 보내지 않았습니다.'||t.error==='에이전트가 빈 응답을 반환했습니다.');
-	const message=t.stopped?(t.stopReason==='queue'?'다음 메시지를 바로 보내기 위해 이전 요청을 중지했습니다.':
+	const interrupted=t.stopReason==='queue'&&Object.values(t.activities||{}).some(a=>
+		(a.type==='commandExecution'||a.type==='Bash')&&['interrupted','inProgress','running'].includes(a.status));
+	const limitError=t.error==='서버 작업 기록이 128 MiB 한도에 도달했습니다.';
+	const message=limitError?'SSH 복구 기록 한도로 에이전트가 종료됐습니다. 마지막 명령의 완료 여부는 확인되지 않았습니다.':
+		t.stopped?(t.stopReason==='queue'?(interrupted?'다음 메시지를 보내면서 이전 요청을 중단했습니다. 실행 중이던 명령의 완료 여부를 확인하세요.':'다음 메시지를 바로 보내기 위해 이전 요청을 중지했습니다.'):
 		t.stopReason==='user'?'중지 요청으로 실행을 종료했습니다.':'중지 신호로 실행이 끝났습니다.'):
 		recoveredError?'':oldEmpty?'에이전트가 최종 답변을 보내지 않았습니다.':t.error;
 	if(!working&&t.background)el('small','응답 종료 시 서버에서 백그라운드 작업을 계속 실행했습니다.',wrap);

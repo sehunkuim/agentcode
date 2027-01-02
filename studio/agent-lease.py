@@ -2,6 +2,7 @@
 Only the first channel has the adapter and request. Reattach never starts a CLI.
 """
 import base64
+import gzip
 from collections import deque
 import hashlib
 import hmac
@@ -188,7 +189,6 @@ def supervise(listener, header):
 # port, system service, shell profile modification or always-on worker.
 OFFLINE = 24 * 3600
 RETENTION = 7 * 86400
-LIMIT = 128 * 1024 * 1024
 
 
 def run_store():
@@ -252,9 +252,40 @@ def packet(offset, data):
     return b'B%d ' % offset + base64.b64encode(data) + b'\n'
 
 
+class TurnJournal:
+    # The wire protocol counts bytes of decoded stdout. A relay can disappear
+    # in the middle of a JSON line, so a reconnect must resume at that exact
+    # byte, regardless of compression boundaries or previous acknowledgements.
+    def __init__(self, log):
+        self.path = log.name
+        self.writer = gzip.GzipFile(filename='', fileobj=log, mode='wb', compresslevel=1, mtime=0)
+        self.reader = None
+
+    def append(self, data):
+        self.writer.write(data)
+        self.writer.flush()  # Z_SYNC_FLUSH makes the live prefix readable.
+
+    def read(self, offset, length):
+        if self.reader is None:
+            self.reader = gzip.open(self.path, 'rb')
+        if self.reader.tell() != offset:
+            self.reader.seek(offset)
+        data = self.reader.read1(length)
+        if not data:
+            raise EOFError('Incomplete turn journal')
+        return data
+
+    def finish(self):
+        self.writer.close()
+        if self.reader:
+            self.reader.close()
+            self.reader = None
+
+
 def durable_owner(listener, header, base, log, mask):
     # The owner is the only writer. The adapter and prompt never go into
     # the journal. Readers replay from a byte offset, including partial lines.
+    journal = TurnJournal(log)
     os.umask(mask)
     child = subprocess.Popen([sys.executable, '-u', '-c', BOOT], start_new_session=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -274,7 +305,7 @@ def durable_owner(listener, header, base, log, mask):
                 code = 124
                 break
             if peer and cursor < total and len(outgoing) < 131072:
-                data = os.pread(log.fileno(), min(65536,total-cursor), cursor)
+                data = journal.read(cursor, min(65536,total-cursor))
                 outgoing.extend(packet(cursor, data))
                 cursor += len(data)
             ready, writable, _ = select.select(
@@ -351,14 +382,16 @@ def durable_owner(listener, header, base, log, mask):
                 if not data:
                     code = child.wait(timeout=5)
                     break
-                if total+len(data)>LIMIT:
-                    code = 122
-                    break
-                if log.write(data)!=len(data):
-                    break
+                # A busy log or repeated workspace preview must never kill
+                # the CLI. Prune completed journals by compressed disk usage.
+                journal.append(data)
+                if peer and cursor == total and len(outgoing) < 131072:
+                    outgoing.extend(packet(cursor, data))
+                    cursor += len(data)
                 total += len(data)
     finally:
         shutdown(child)
+        journal.finish()
         result = b'X%d\n' % code
         with open(base+'.exit','xb') as f:
             f.write(result)
@@ -367,10 +400,15 @@ def durable_owner(listener, header, base, log, mask):
             try:
                 peer.settimeout(5)
                 peer.sendall(outgoing)
-                while cursor<total:
-                    data=os.pread(log.fileno(),min(65536,total-cursor),cursor)
-                    peer.sendall(packet(cursor,data))
-                    cursor+=len(data)
+                if cursor < total:
+                    with gzip.open(base+'.log','rb') as saved:
+                        saved.seek(cursor)
+                        while cursor < total:
+                            data = saved.read(min(65536,total-cursor))
+                            if not data:
+                                raise OSError('Incomplete turn journal')
+                            peer.sendall(packet(cursor,data))
+                            cursor += len(data)
                 peer.sendall(result)
             except OSError:
                 pass
@@ -381,7 +419,10 @@ def replay(base, offset):
     try:
         with open(base+'.exit','rb') as f:
             result=f.read(32)
-        with open(base+'.log','rb') as log:
+        # Finished turns from older releases are plain NDJSON.
+        with open(base+'.log','rb') as raw:
+            compressed = raw.read(2) == b'\x1f\x8b'
+        with (gzip.open if compressed else open)(base+'.log','rb') as log:
             log.seek(offset)
             sys.stdout.buffer.write(b'R\n')
             while True:

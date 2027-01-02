@@ -22,7 +22,9 @@ lock=threading.Lock()
 
 def emit(**event):
 	with lock:
-		print(json.dumps(event, ensure_ascii=True), flush=True)
+		line=json.dumps(event, ensure_ascii=True)
+		print(line, flush=True)
+		return len(line)+1
 
 
 def git(*args):
@@ -130,6 +132,8 @@ class Changes:
 		self.seen={}
 		self.explicit=set()
 		self.reported_explicit=0
+		self.preview_bytes=0
+		self.next_preview=0
 		self.reserve=2 * SOURCE_BYTES
 		self.order={}
 		self.previous={}
@@ -232,7 +236,7 @@ class Changes:
 					self.reserve-=len(data)
 			except (OSError,ValueError,RuntimeError): pass
 
-	def refresh(self):
+	def refresh(self, *, background=False):
 		now=self.index()
 		direct=set()
 		if not self.head:
@@ -261,6 +265,14 @@ class Changes:
 					b'"timestamp"' in old and telemetry_refresh(old,self.read(name))):
 				del changed[name]
 		if changed == self.previous and self.reported_explicit==len(self.explicit):
+			return
+		# Training logs can change on every scan. Each preview contains all
+		# snapshots, even when only one log grew. Coalesce these refreshes
+		# after a burst, without dropping new files, code edits or the last scan.
+		if (background and time.monotonic()<self.next_preview
+				and self.reported_explicit==len(self.explicit)
+				and changed.keys()==self.previous.keys()
+				and all(changed[n]==self.previous[n] for n in self.explicit if n in changed)):
 			return
 		self.reported_explicit=len(self.explicit)
 		timestamp=time.time_ns()
@@ -304,7 +316,12 @@ class Changes:
 					change['snapshot']=[v.decode(errors='replace') for v in (old, new)]
 					snapshot_budget -= len(old) + len(new)
 			changes.append(change)
-		emit(changes=changes[::-1],overflow=picked[:-50],ownedOverflow=[n for n in picked[:-50] if n in self.explicit])
+		preview=dict(changes=changes[::-1],overflow=picked[:-50],ownedOverflow=[n for n in picked[:-50] if n in self.explicit])
+		size=emit(**preview)
+		if background and size:
+			self.preview_bytes+=size
+			if self.preview_bytes>8*1024*1024:
+				self.next_preview=time.monotonic()+min(30,size/8192)
 
 
 def cli_args(exe,*args):
@@ -1829,7 +1846,7 @@ def main():
 	def track():
 		while not done.wait(1.5):
 			try:
-				tracker.refresh()
+				tracker.refresh(background=True)
 			except Exception:
 				break
 	if tracker:
