@@ -549,6 +549,18 @@ function watchTurn(s,t,cfg,login,checkpoint,ticket){
    }
    const writing=event.delta||data?.event?.delta?.type==='text_delta'||data?.step_update?.text_delta;
    const working=event.activity||event.message||live||data?.type==='assistant'||event.plan;
+   // Keep public summaries out of the answer and its text offsets.
+   const summary=event.summaryUpdate;
+   if(s.agent==='codex'&&typeof summary?.id==='string'&&typeof summary.text==='string'&&summary.text.trim()){
+    const rows=t.summaries??=[];
+    let row=rows.find(v=>v.id===summary.id);
+    if(!row){
+     if(rows.length>=12)rows.shift();
+     rows.push(row={id:summary.id,...position(t)});
+    }
+    row.text=summary.text.slice(0,4096);
+    t.progressAt=Date.now();
+   }
    if(event.phase==='thinking'||event.phase==='waiting'||event.phase==='terminalWait')t.phase=event.phase;
    else if(writing)t.phase='answering';
    else if(working)t.phase='working';

@@ -408,7 +408,7 @@ async function authenticateSsh(host,showTrace=false){
 			const response=await api(op,{...args,host},sshService,signal);
 			if(op!=='sshTrace')return response;
 			const automatic=(sshOpens.get(host)||[]).filter(a=>Date.now()-a.started<3600000);
-			return {attempts:[...(response.attempts||[]),...automatic].sort((a,b)=>b.started-a.started).slice(0,4)};
+			return {jumpHosts:response.jumpHosts,attempts:[...(response.attempts||[]),...automatic].sort((a,b)=>b.started-a.started).slice(0,4)};
 		}});
 		if(!ok)return false;
 		sshLogins.add(host);
@@ -2050,8 +2050,8 @@ function showRecovery(session){
 		if(agentRecovery.textContent!==text)agentRecovery.textContent=text;
 	}
 }
-// This row is outside the transcript. A clock tick must not rebuild markdown,
-// move the reader's scroll position or send a keepalive to the provider.
+// A single status row follows the transcript while thinking and docks by the
+// input for commands and approvals. Its clock never repaints a turn.
 const runStatus=el('div','',$('agents'));
 runStatus.className='runStatus working';
 runStatus.hidden=true;
@@ -2120,6 +2120,7 @@ function syncRunStatus(){
 		runTimer=runSession=runTurn=runSignal=undefined;
 		runCheck=null;showRunCheck(false);
 		runStatus.hidden=true;
+		if(runStatus.parentNode!==$('agents'))$('queuedMessages').before(runStatus);
 		return;
 	}
 	const rows=Object.values(t.activities||{});
@@ -2140,11 +2141,11 @@ function syncRunStatus(){
 	const wait=/^(?:command_status|wait|wait_for_completion|wait_agent|sleep)$/i.test(live?.label||'');
 	const scheduled=live?.type==='schedule'||live?.label==='schedule';
 	runWake=scheduled&&!approval&&!recovering&&live.durationSeconds&&live.startedAt?live.startedAt+live.durationSeconds*1000:0;
-	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'?'생각중':
+	const label=recovering?'재연결 중':approval?'승인 대기 중':scheduled?'예약 대기 중':t.fromTranscript&&live?'답변 도착 · 작업 진행 중':t.phase==='thinking'&&!live?'생각 중':
 		t.phase==='answering'||!t.phase&&t.partial?'답변 작성 중':
 		sleep?'대기 중 · sleep '+sleep[1]:wait||t.phase==='terminalWait'?'실행 결과 대기 중':
 		command||live?.type==='commandExecution'?'명령 실행 중':live?'도구 실행 중':
-		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'생각중';
+		rows.some(a=>a.type==='subagent'&&a.status==='inProgress')?'하위 에이전트 작업 중':'생각 중';
 	runAction=live&&String(live.id);
 	const step=live?.type==='commandExecution'&&previewSession?.agent==='agy'&&previewSession.id===selected?agyStep(live):undefined;
 	if(step!=null&&!approval&&!recovering&&!sleep&&!wait){
@@ -2158,7 +2159,15 @@ function syncRunStatus(){
 	const hideDetails=!live||recovering||approval;
 	if(runInspect.hidden!==hideDetails)runInspect.hidden=hideDetails;
 	runStatus.classList.toggle('needsInput',!!(approval||recovering));
+	const inline=label==='생각 중'&&!runCheck&&!live;
+	const host=inline?stream:$('agents');
+	const moved=runStatus.parentNode!==host||inline&&stream.lastElementChild!==runStatus;
+	if(moved){
+		if(inline)stream.append(runStatus);
+		else $('queuedMessages').before(runStatus);
+	}
 	if(runStatus.hidden)runStatus.hidden=false;
+	if(moved&&inline)scrollEnd();
 	tickRunStatus();
 	runTimer??=setInterval(tickRunStatus,1000);
 }
@@ -3843,6 +3852,30 @@ function turnText(wrap,prior,classes,text){
 	if(prior&&prior.textContent===text)retain(wrap,prior);
 	else el('div',text,wrap).className=classes;
 }
+// This is the CLI's user-facing summary, never a raw thought or final reply.
+function renderSummary(wrap,previous,summary){
+	const key='summary:'+summary.id;
+	const prior=previous.get(key);
+	const panel=prior||el('details','',wrap);
+	if(prior)retain(wrap,prior);
+	else{
+		panel.className='thoughtSummary';
+		panel.dataset.block=key;
+		const head=el('summary','',panel);
+		icon(head,'chevron');
+		el('span','생각 요약',head);
+		panel.preview=el('span','',head);
+		panel.preview.setAttribute('aria-hidden','true');
+		panel.content=el('div','',panel);
+	}
+	const text=summary.text;
+	if(text===panel.value)return;
+	panel.preview.textContent=text.slice(0,160).replace(/\s+/g,' ').replace(/\*\*/g,'').trim();
+	const body=panel.content;
+	if(panel.value&&text.startsWith(panel.value))body.firstChild.appendData(text.slice(panel.value.length));
+	else body.textContent=text;
+	panel.value=text;
+}
 function renderTranscript(t,wrap,old,working,answer){
 	const plan=t.plan?.length&&old?.querySelectorAll('.planStep');
 	for(const [i,step] of (t.plan||[]).entries()){
@@ -3854,10 +3887,14 @@ function renderTranscript(t,wrap,old,working,answer){
 	const changeKey=JSON.stringify(t.changes?.map(c=>[c.file,c.patch,c.deleted]));
 	const last=rows.findLast(row=>row.kind==='work');
 	const timer=working?last:rows.find(row=>row.kind==='work');
-	const previous=new Map([...old?.querySelectorAll('.workBlock,.body')||[]].map(n=>[n.dataset.block,n]));
+	const previous=new Map([...old?.querySelectorAll('.workBlock,.body,.thoughtSummary')||[]].map(n=>[n.dataset.block,n]));
 	const hasWorkers=rows.some(row=>row.actions?.some(a=>a.type==='subagent'));
 	let followups,followupIndex=0;
 	for(const row of rows){
+		if(row.kind==='summary'){
+			renderSummary(wrap,previous,row.summary);
+			continue;
+		}
 		if(row.kind==='question'){
 			followups??=old?.querySelectorAll('.question.followup');
 			turnText(wrap,followups?.[followupIndex++],'question followup',row.text);

@@ -45,14 +45,20 @@ def fixture():
     assert turn['method']=='turn/start'
     assert turn['params']['model']=='mock-model'
     assert turn['params']['effort']=='high'
+    assert turn['params']['summary']=='auto'
     assert turn['params']['input'][1]['type']=='localImage'
     send(id=7,result={'turn':{'id':'turn1'}})
     send(id=81,method='item/commandExecution/requestApproval',params={'command':'test fixture'})
     assert receive()=={'id':81,'result':{'decision':'accept'}}
     pathlib.Path('sample.py').write_text('a = 3\n')
     cmd=dict(type='commandExecution',id='foo',command='cat sample.py')
-    for event in ['item/started','item/completed']:
-        send(method=event,params={'item':dict(type='reasoning',id='private',text='sensitive test content')})
+    thought=dict(type='reasoning',id='r1',text='sensitive test content',content=['sensitive test content'])
+    scope=dict(itemId='r1',threadId='fake-thread',turnId='turn1',summaryIndex=0)
+    send(method='item/started',params={'item':thought})
+    for method,fields in [('textDelta',{}),('summaryTextDelta',dict(threadId='other')),('summaryTextDelta',dict(turnId='stale'))]:
+        send(method='item/reasoning/'+method,params={**scope,**fields,'delta':'sensitive test content'})
+    send(method='item/reasoning/summaryTextDelta',params=dict(scope,delta='Public'))
+    send(method='item/completed',params={'item':dict(thought,summary=['Public summary'])})
     send(method='item/started',params={'item':cmd})
     def output(delta, **meta):
         send(method='item/commandExecution/outputDelta',params=dict(itemId='foo',delta=delta,**meta))
@@ -99,6 +105,7 @@ if __name__=='__main__':
             assert [e['activity']['textOffset'] for e in events if 'activity' in e]==[0,0,12]
             assert [e['phase'] for e in events if 'phase' in e]==['thinking','waiting','terminalWait']
             assert 'sensitive test content' not in str(events)
+            assert [e['summaryUpdate']['text'] for e in events if 'summaryUpdate' in e]==['Public','Public summary']
             assert [e['commandOutput'] for e in events if 'commandOutput' in e]==[dict(id='foo',tail='a'*1600)]
             assert next(e['activity']['output'] for e in events if e.get('activity',{}).get('status')=='completed' and e['activity']['id']=='foo')=='a'*3196+'tail'
             assert {'delta':'File '} in events

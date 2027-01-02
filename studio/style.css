@@ -2209,6 +2209,11 @@ body #chatDock #agents, body.chatOnly #agents, #agents #messages {background:var
 #agents .fileDir {opacity:.75}
 #agents .events .lineStats {margin-left:4px}
 #decision.sshLogin [hidden],#decision.sshLogin [role=status]:empty {display:none}
+#decision.sshLogin .sshJump select {
+	display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:7px 9px;border-radius:5px;
+	color:var(--studio-input-foreground,var(--studio-ink));background:var(--studio-input-background,var(--studio-surface));
+	border:1px solid var(--studio-input-border,var(--studio-line));font:inherit;cursor:pointer
+}
 #decision.sshLogin fieldset {border:0;padding:0;margin:16px 0 0;min-width:0}
 #decision.sshLogin [role=group] {display:flex;gap:4px;padding:3px;background:var(--studio-surface);border-radius:8px}
 #decision.sshLogin [role=group] button {flex:auto;padding:5px 2px;border-color:transparent}
@@ -2674,6 +2679,33 @@ body.workspaceAway > #projectPane {visibility:hidden;pointer-events:none}
  display:flex;align-items:center;gap:7px;flex:none;height:26px;min-width:0;margin:0 13px;
  font:12px/18px 'Segoe UI','Malgun Gothic',sans-serif;color:var(--studio-ink);white-space:nowrap;
  font-variant-numeric:tabular-nums;overflow:hidden
+}
+#agents #messages > .runStatus {
+	margin:2px 0 12px;padding:0 2px;gap:9px;font-size:13px;height:24px;
+	color:var(--studio-descriptionForeground,var(--studio-ink))
+}
+#agents #messages > .runStatus::before {
+	width:10px;height:10px;box-sizing:border-box;background:transparent;
+	border:1.5px solid color-mix(in srgb,var(--accent) 28%,transparent);
+	border-top-color:var(--accent);border-right-color:var(--accent)
+}
+#agents #messages > .runStatus time {font-variant-numeric:tabular-nums;opacity:.8}
+@media (prefers-reduced-motion:no-preference){
+	#agents #messages > .runStatus::before {animation:agentRunning 1.15s linear infinite}
+}
+#agents .thoughtSummary {margin:5px 0;color:var(--studio-descriptionForeground,var(--studio-ink));font-size:12.5px}
+#agents .turn .thoughtSummary summary {
+	display:flex;align-items:center;gap:6px;list-style:none;min-width:0;color:inherit;
+	font:inherit;padding:4px 0;white-space:nowrap
+}
+#agents .thoughtSummary summary:hover {color:var(--studio-ink)}
+#agents .thoughtSummary summary svg {width:13px;height:13px;flex:none}
+#agents .thoughtSummary:not([open]) summary svg {transform:rotate(-90deg)}
+#agents .thoughtSummary summary span:last-child {overflow:hidden;text-overflow:ellipsis;opacity:.8}
+#agents .thoughtSummary[open] summary span:last-child {display:none}
+#agents .thoughtSummary > div {
+	margin:1px 0 8px 6px;padding:2px 10px;border-left:2px solid var(--studio-line);line-height:1.6;
+	white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(28vh,220px);overflow:auto;scrollbar-width:thin
 }
 #agents .runStatus[hidden],#agents .runStatus button[hidden],#agents .runStatus small:empty {display:none}
 #agents .runStatus::before {content:'';flex:none;width:6px;height:6px;border-radius:50%;background:var(--studio-textLink-foreground,#58a6ff)}

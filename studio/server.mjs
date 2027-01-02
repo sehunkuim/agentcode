@@ -128,12 +128,18 @@ const server = http.createServer(async (req, res) => {
 				if(!secureService||r.host==='Local'||!knownHost(r.host))throw Error('Unknown SSH host');
 				const abort=new AbortController();
 				res.once('close',()=>{if(!res.writableEnded)abort.abort()});
-				if(r.op==='sshTrace')return res.end(JSON.stringify(sshTrace(r.host)));
+				if(r.op==='sshTrace'){
+					const jumpHosts=refreshHosts().filter(h=>h!=='Local'&&h!==r.host);
+					return res.end(JSON.stringify({...sshTrace(r.host),jumpHosts}));
+				}
 				if(r.op==='sshPickKey')return res.end(JSON.stringify(await pickIdentity()));
 				if(r.op==='sshForget'){
 					forgetSsh(r.host);resetWorker(r.host);
 					return res.end(JSON.stringify({ok:true}));
 				}
+				// Only accept a currently configured alias, never a command or address from the UI.
+				if(r.jump!==undefined&&(r.jump==='Local'||r.jump===r.host||!knownHost(r.jump)))
+					return res.end(JSON.stringify({ok:false,code:'invalidJump'}));
 				const result=await sshLogin(r,abort.signal);
 				if(result.ok)resetWorker(r.host);
 				return res.end(JSON.stringify(result));

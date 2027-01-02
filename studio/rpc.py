@@ -166,6 +166,13 @@ def codex_history_answers(turns):
 		extra-=max(0,len(turn['answer'])-20000)
 
 
+def public_summary(item):
+	# Only the provider's public summary array. Never use reasoning text/content.
+	parts=item.get('summary')
+	if not isinstance(parts,list):return ''
+	return '\n\n'.join(s.strip() for s in parts[:16] if isinstance(s,str) and s.strip())[:4096]
+
+
 def rpc(child, req, emit, cancel):
 	send_lock = threading.Lock()
 	stopped = threading.Event()
@@ -251,6 +258,7 @@ def rpc(child, req, emit, cancel):
 	native_name=None
 	workers={}
 	commands={}
+	summary_parts={}
 	preview_bytes=0
 	next_sample=0
 	history_rows = {}
@@ -439,6 +447,7 @@ def rpc(child, req, emit, cancel):
 			updated=(thread.get('updatedAt') or thread.get('createdAt') or 0)*1000
 			for turn in (thread.get('turns') or [])[-100:]:
 				text, answer, activities, followups, positions = [], [], {}, [], []
+				summaries=[]
 				def position():
 					return dict(textOffset=len('\n\n'.join(answer).encode('utf-16-le'))//2,order=index)
 				for index,item in enumerate(turn.get('items') or []):
@@ -450,6 +459,10 @@ def rpc(child, req, emit, cancel):
 							positions.append(position())
 							followups.append('\n'.join(parts)[:6000])
 						else:text.extend(parts)
+					if item['type']=='reasoning':
+						summary=public_summary(item)
+						if summary:
+							summaries.append(dict(id=item.get('id') or str(index),text=summary,**position()))
 					if item['type']=='agentMessage':
 						answer.append(item.get('text') or '')
 					if item['type']=='imageGeneration':
@@ -468,6 +481,7 @@ def rpc(child, req, emit, cancel):
 					turns.append(dict(id=turn['id'],nativeTurn=turn['id'],time=turn.get('startedAtMs') or updated,
 									  prompt='\n'.join(text)[:6000],answer='\n\n'.join(answer),
 									  changes=[],tools=[],activities=activities,followups=followups,followupPositions=positions,finishedAt=turn.get('completedAtMs')))
+					if summaries and query!='files':turns[-1]['summaries']=summaries[-12:]
 					if len(turns)>20 and turns[-21]['activities']:
 						turns[-21]['activities']={}
 						turns[-21]['activityClipped']=True
@@ -495,7 +509,7 @@ def rpc(child, req, emit, cancel):
 				mode = 'restricted'
 			native_name=codex_explicit(result['thread'])
 			emit(data={'type':'thread.started','thread_id':thread},nativeTitle=native_name or None)
-			opts=dict(threadId=thread,input=inputs(req['prompt'],req['images']))
+			opts=dict(threadId=thread,input=inputs(req['prompt'],req['images']),summary='auto')
 			if mode=='full':
 				opts.update(approvalPolicy='never',sandboxPolicy={'type':'dangerFullAccess'})
 			if model:
@@ -535,13 +549,32 @@ def rpc(child, req, emit, cancel):
 				preview_bytes+=len(json.dumps(preview))+24
 				state['next']=now+1
 				if sampling:next_sample=now+10
+		elif method=='item/reasoning/summaryTextDelta':
+			uid,part,delta=p.get('itemId'),p.get('summaryIndex'),p.get('delta')
+			if not current or target!=primary or p.get('turnId')!=current:continue
+			if not isinstance(uid,str) or not isinstance(part,int) or not 0<=part<16 or not isinstance(delta,str):continue
+			if uid not in summary_parts and len(summary_parts)>=12:continue
+			state=summary_parts.setdefault(uid,dict(parts={},size=0,next=0))
+			if not delta or state['size']>=4096:continue
+			delta=delta[:4096-state['size']]
+			state['size']+=len(delta)
+			state['parts'][part]=state['parts'].get(part,'')+delta
+			now=time.monotonic()
+			if now>=state['next']:
+				state['next']=now+.32
+				emit(summaryUpdate=dict(id=uid,text='\n\n'.join(v for k,v in sorted(state['parts'].items()))[:4096]))
 		elif method == 'item/agentMessage/delta':
 			emit(delta=p.get('delta',''))
 		elif method in ('item/started','item/completed'):
 			item=p['item']
 			kind=item['type']
 			if kind=='reasoning':
-				# Forward lifecycle only, never reasoning content.
+				if current and p.get('turnId',current)!=current:continue
+				uid=item.get('id')
+				if method=='item/completed' and isinstance(uid,str):
+					state=summary_parts.pop(uid,{})
+					text=public_summary(item) or '\n\n'.join(v for k,v in sorted(state.get('parts',{}).items()))[:4096].strip()
+					if text:emit(summaryUpdate=dict(id=uid,text=text))
 				emit(phase='thinking' if method=='item/started' else 'waiting')
 			elif kind=='agentMessage' and method=='item/completed':
 				emit(message=item.get('text',''))

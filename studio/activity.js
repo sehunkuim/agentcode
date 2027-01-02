@@ -710,6 +710,7 @@ export function transcriptRows(t,answer,root,cache){
 	const rows=[],calls=[];
 	const marks=Object.values(t.activities||{}).map(action=>({textOffset:action.textOffset,order:action.order,action}));
 	for(const [i,text] of (t.followups||[]).entries())marks.push({text,...t.followupPositions?.[i]});
+	for(const summary of t.summaries||[])if(summary.text)marks.push({summary,textOffset:summary.textOffset,order:summary.order});
 	const at=m=>Math.max(0,Math.min(answer.length,m.textOffset||0));
 	marks.sort((a,b)=>at(a)-at(b)||(a.order||0)-(b.order||0));
 	let start=0;
@@ -720,6 +721,10 @@ export function transcriptRows(t,answer,root,cache){
 	}
 	for(const mark of marks){
 		if(at(mark)>start)flush(at(mark));
+		if(mark.summary){
+			rows.push({kind:'summary',summary:mark.summary});
+			continue;
+		}
 		if(!mark.action){
 			rows.push({kind:'question',text:mark.text});
 			continue;

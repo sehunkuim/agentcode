@@ -140,6 +140,8 @@ export function spawnSsh(host,args,opts,profile=profiles.get(host),probe){
  if(probe)flags.push('LogLevel=DEBUG1');
  const options=flags.flatMap(flag=>['-o',flag]);
  if(profile.identity)options.push('-i',profile.identity);
+ // Use the same route for the probe and all subsequent terminal, file and chat workers.
+ if(profile.jump)options.push('-J',profile.jump);
  // The login probe pins the destination, including the user and port.
  options.push('-o','HostName='+profile.hostname,'-p',profile.port,'-l',profile.user);
  const prompt=askpass(profile,probe);
@@ -154,7 +156,9 @@ export function spawnSsh(host,args,opts,profile=profiles.get(host),probe){
  }catch(e){prompt.close();throw e}
 }
 export async function sshLogin(request,signal){
- const {host,method,trust}=request;
+ const {host,method,trust,jump}=request;
+ if(jump!==undefined&&(typeof jump!=='string'||!/^[\w][\w.-]{0,127}$/.test(jump)||
+    jump==='Local'||jump.toLowerCase()===String(host).toLowerCase()))return {ok:false,code:'invalidJump'};
  if(!['password','key','agent'].includes(method)||!/^[\w][\w.-]*$/.test(host))return invalid();
  if(pending.has(host))return {ok:false,code:'busy'};
  pending.add(host);
@@ -175,7 +179,7 @@ export async function sshLogin(request,signal){
  async function attempt(){
   const value=method==='password'?request.password:method==='key'?request.passphrase??'':'';
   if(typeof value!=='string'||value.length>4096||/[\r\n\0]/.test(value)||method==='password'&&!value)return invalid();
-  const {stdout}=await run(ssh,['-G',host],{windowsHide:true,timeout:5500,signal});
+  const {stdout}=await run(ssh,['-G',...(jump?['-J',jump]:[]),host],{windowsHide:true,timeout:5500,signal});
   const hostname=stdout.match(/^hostname (\S+)/m)?.[1],port=stdout.match(/^port (\d+)/m)?.[1],user=stdout.match(/^user (.+)/m)?.[1]?.trim();
   if(!hostname||!user||!port)return {ok:false,code:'config'};
   await routeFor(trace,stdout,signal);
@@ -183,7 +187,7 @@ export async function sshLogin(request,signal){
   // OpenSSH uses HostKeyAlias instead of the transport address in
   // the password prompt for forwarded hosts. Only match the resolved target.
   const hostKeyAlias=stdout.match(/^hostkeyalias (\S+)/m)?.[1];
-  profile={method,secret:Buffer.from(value),hostname,user,port,endpoint:user+'@'+(hostKeyAlias||hostname)};
+  profile={method,jump,secret:Buffer.from(value),hostname,user,port,endpoint:user+'@'+(hostKeyAlias||hostname)};
   if(method==='key'){
    if(typeof request.identity!=='string'||/[\r\n\0]/.test(request.identity))return invalid();
    let file=request.identity.trim().replace(/^~(?=[\\/])/,os.homedir());
@@ -220,6 +224,9 @@ export async function sshLogin(request,signal){
    if(child.killed)return {ok:false,code:'timeout'};
    if(probe.fingerprint&&probe.fingerprint!==trust)return {ok:false,code:'untrusted',fingerprint:probe.fingerprint};
    const failed=failure(reason,trace);
+   if(!probe.answered&&trace.events.some(e=>e.stage==='otherPrompt')&&
+      (jump||trace.proxy||trace.route.length>1)&&!['changed','hostkey'].includes(failed))
+    return {ok:false,code:'jumpAuth'};
    if(failed)return {ok:false,code:failed};
    if(method==='password'&&!probe.answered&&trace.events.some(e=>e.stage==='otherPrompt'))return {ok:false,code:'prompt'};
    const methods=reason.match(/Permission denied \(([^)]+)\)/i)?.[1];
